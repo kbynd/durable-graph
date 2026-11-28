@@ -166,6 +166,131 @@ class TracedNodesTest {
         assertDiamond(graph.invoke(GraphInput.resume(), config).get().trace())
     }
 
+    /**
+     * A -> B -> D, A -> C -> D or A -> D, chosen by [routes] for each visit to A.
+     * D goes back to A until the routes run out. The node named [failAt] (a step id) throws.
+     */
+    private fun routedGraph(routes: List<String>, failAt: String? = null, max: Int = TRACE_CAP): StateGraph<AgentState> {
+        val def = GraphDef(
+            mapOf(
+                START to listOf("A"),
+                "A" to listOf("B", "C", "D"),
+                "B" to listOf("D"),
+                "C" to listOf("D"),
+                "D" to listOf("A"),
+            ),
+        )
+        fun AgentState.visits(stage: String) = trace().filter { it.stage == stage }
+            .maxOfOrNull { it.id.substringAfter('#').toInt() + 1 } ?: 0
+
+        val g = StateGraph<AgentState>(mapOf(TRACE_KEY to traceChannel(max))) { AgentState(it) }
+        def.nodes.forEach { name ->
+            g.addNode(name, traced<AgentState>(name, def) { s -> check("$name#${s.visits(name)}" != failAt) { "boom" }; emptyMap() })
+        }
+        g.addEdge(StateGraph.START, "A").addEdge("B", "D").addEdge("C", "D")
+        g.addConditionalEdges(
+            "A",
+            AsyncEdgeAction.edge_async(EdgeAction<AgentState> { routes[it.visits("A") - 1] }),
+            mapOf("B" to "B", "C" to "C", "D" to "D"),
+        )
+        g.addConditionalEdges(
+            "D",
+            AsyncEdgeAction.edge_async(EdgeAction<AgentState> { if (it.visits("A") < routes.size) "A" else "end" }),
+            mapOf("A" to "A", "end" to END),
+        )
+        return g
+    }
+
+    private fun List<TraceStep>.edges() = map { "${it.id} <- ${it.parents.joinToString(",")}" }
+
+    @Test
+    fun `a conditional route lists only the branch that ran`() {
+        for (route in listOf("B", "C")) {
+            assertEquals(
+                listOf("A#0 <- ", "$route#0 <- A#0", "D#0 <- $route#0"),
+                routedGraph(listOf(route)).compile().run().edges(),
+            )
+        }
+    }
+
+    @Test
+    fun `a loop through different routes never picks up an earlier pass`() {
+        assertEquals(
+            listOf(
+                "A#0 <- ", "B#0 <- A#0", "D#0 <- B#0",
+                "A#1 <- D#0", "C#0 <- A#1", "D#1 <- C#0",
+                "A#2 <- D#1", "D#2 <- A#2",
+                "A#3 <- D#2", "B#1 <- A#3", "D#3 <- B#1",
+            ),
+            routedGraph(listOf("B", "C", "D", "B")).compile().run().edges(),
+        )
+    }
+
+    @Test
+    fun `parents stay correct while the trace is being capped`() {
+        val routes = listOf("B", "C", "C", "D", "C", "B", "D")
+        val full = routedGraph(routes).compile().run().associate { it.id to it.parents }
+        for (max in 1..8) {
+            val capped = routedGraph(routes, max = max).compile().run()
+            assertEquals(capped.associate { it.id to full.getValue(it.id) }, capped.associate { it.id to it.parents }, "max $max")
+        }
+    }
+
+    @Test
+    fun `a failure after a loop renders only the path that led to it`() {
+        val graph = routedGraph(listOf("B", "C"), failAt = "D#1")
+            .compile(CompileConfig.builder().checkpointSaver(MemorySaver()).build())
+        val config = RunnableConfig.builder().threadId("loop-failure").build()
+
+        val thrown = assertFailsWith<Exception> { graph.invoke(GraphInput.args(emptyMap()), config) }
+        val failure = assertNotNull(thrown.tracedFailure())
+        val path = TraceSteps.render(graph.getState(config).state().trace() + failure.step, failure.step.id)
+
+        assertEquals(
+            listOf(
+                "A#0", "B#0  <- A#0", "D#0  <- B#0", "A#1  <- D#0", "C#0  <- A#1",
+                "D#1  <- C#0  FAILED: boom",
+            ),
+            path.lines(),
+        )
+    }
+
+    @Test
+    fun `the channel keeps a followed mark made by a subgraph's cap`() {
+        val held = TraceStep("P#0", "P", emptyList())
+        val merged = traceChannel().reducer.get().apply(listOf(held), listOf(held.copy(followed = true)))
+        assertEquals(listOf(held.copy(followed = true)), merged)
+    }
+
+    @Test
+    fun `parallel compiled subgraphs keep both branches only if they do not cap`() {
+        val def = GraphDef(
+            mapOf(START to listOf("A"), "A" to listOf("b", "c"), "b" to listOf("D"), "c" to listOf("D")),
+        )
+        val schema: Map<String, Channel<*>> = mapOf(TRACE_KEY to traceChannel(max = 1))
+        fun parentsOfJoin(childChannel: Channel<List<TraceStep>>): List<String> {
+            fun graph() = StateGraph<AgentState>(schema) { AgentState(it) }
+            fun child(stage: String) = StateGraph<AgentState>(mapOf(TRACE_KEY to childChannel)) { AgentState(it) }.apply {
+                addNode(stage, traced<AgentState>(stage, def) { emptyMap() })
+                addEdge(StateGraph.START, stage).addEdge(stage, END)
+            }.compile()
+            val g = graph()
+            g.addNode("A", traced<AgentState>("A", def) { emptyMap() })
+            g.addNode("left", child("b")).addNode("right", child("c"))
+            g.addNode("D", traced<AgentState>("D", def) { emptyMap() })
+            // A runs twice first, so the cap has something to drop inside each branch.
+            g.addNode("again", traced<AgentState>("A", def) { emptyMap() })
+            g.addEdge(StateGraph.START, "again").addEdge("again", "A")
+            g.addEdge("A", "left").addEdge("A", "right").addEdge("left", "D").addEdge("right", "D").addEdge("D", END)
+
+            return g.compile().run().single { it.stage == "D" }.parents
+        }
+
+        assertEquals(listOf("b#0", "c#0"), parentsOfJoin(uncappedTraceChannel()))
+        // LangGraph4j limitation: if this starts passing both, the advice on traceChannel can go.
+        assertEquals(listOf("c#0"), parentsOfJoin(traceChannel(max = 1)))
+    }
+
     @Test
     fun `an unrelated exception has no traced failure`() {
         assertNull(IllegalStateException("x").tracedFailure())

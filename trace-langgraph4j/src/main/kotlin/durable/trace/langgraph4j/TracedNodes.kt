@@ -20,13 +20,23 @@ const val TRACE_CAP = 500
  *
  * Merging by id matters: a compiled subgraph returns its whole state, so the
  * reducer is handed steps it already holds.
+ *
+ * A compiled subgraph used as a parallel branch must use [uncappedTraceChannel]
+ * and leave capping to the outer graph. If it trims, LangGraph4j takes its list
+ * as a replacement and steps from sibling branches can be lost.
  */
 fun traceChannel(max: Int = TRACE_CAP): Channel<List<TraceStep>> = Channels.base(
     Reducer<List<TraceStep>> { old, new ->
         val held = old.mapTo(HashSet()) { it.id }
-        TraceSteps.cap(old + new.filter { it.id !in held }, max)
+        // A subgraph's cap may have marked a step we hold as followed.
+        val followed = new.filter { it.followed }.mapTo(HashSet()) { it.id }
+        val kept = old.map { if (it.id in followed) it.copy(followed = true) else it }
+        TraceSteps.cap(kept + new.filter { it.id !in held }, max)
     },
 ) { ArrayList() }
+
+/** A trace channel that never trims, for compiled subgraphs. See [traceChannel]. */
+fun uncappedTraceChannel(): Channel<List<TraceStep>> = traceChannel(Int.MAX_VALUE)
 
 /** The trace held in this state, oldest first. */
 fun AgentState.trace(): List<TraceStep> = value<List<TraceStep>>(TRACE_KEY).orElse(emptyList())

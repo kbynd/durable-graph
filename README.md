@@ -20,5 +20,5 @@ Requires JDK 17.
 ## Status
 
 - `PostgresHistoryStore` is written but untested against a real database.
-- `trace-langgraph4j` is tested against LangGraph4j 1.9.10. It is not published, and parents can be wrong with conditional routes.
+- `trace-langgraph4j` is tested against LangGraph4j 1.9.10. It is not published. Every node must be traced for parents to be right.
 - No checkpoint saver, runner or ADK adapter yet.

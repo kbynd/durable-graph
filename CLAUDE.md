@@ -35,8 +35,10 @@ No linter is configured.
 
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
+- A parent is a declared predecessor's latest step that nothing has followed. `cap` records that in `followed` before dropping steps, and merging must keep the mark. An untraced node breaks this.
 - The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
 - The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
+- A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
@@ -56,6 +58,5 @@ No linter is configured.
 
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
-- Known trace gap (step 1.4): with conditional routes or loops, a join can list a parent from a branch that did not run this time.
 
-Steps 1.1 and 1.2 are done (go), and 1.3 is done. Next in phase 1: correct parents for conditional routes and loops (1.4).
+Steps 1.1 and 1.2 are done (go), and 1.3 and 1.4 are done. Next in phase 1: expose the idempotency key (1.5).
