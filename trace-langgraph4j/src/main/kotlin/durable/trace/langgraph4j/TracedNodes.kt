@@ -5,7 +5,9 @@ import durable.trace.TraceStep
 import durable.trace.TraceSteps
 import durable.trace.TracedFailure
 import org.bsc.langgraph4j.action.AsyncNodeAction
+import org.bsc.langgraph4j.action.AsyncNodeActionWithConfig
 import org.bsc.langgraph4j.action.NodeAction
+import org.bsc.langgraph4j.action.NodeActionWithConfig
 import org.bsc.langgraph4j.state.AgentState
 import org.bsc.langgraph4j.state.Channel
 import org.bsc.langgraph4j.state.Channels
@@ -66,17 +68,53 @@ fun <S : AgentState> traced(
     graph: GraphDef,
     body: (S) -> Map<String, Any>,
 ): AsyncNodeAction<S> = AsyncNodeAction.node_async(
-    NodeAction<S> { state ->
-        val existing = state.trace()
-        val preds = graph.preds[stage].orEmpty()
-        val update = try {
-            body(state)
-        } catch (e: Exception) {
-            throw TracedFailure(TraceSteps.next(stage, preds, existing, ok = false, note = e.message), e)
+    NodeAction<S> { state -> step(stage, graph, state) { body(state) } },
+)
+
+/**
+ * [traced] for a node with side effects: [body] also receives the step's
+ * [TraceSteps.idempotencyKey], to pass to the system it calls. A rerun after a
+ * crash or failure gets the same key; each pass through a loop gets a new one.
+ *
+ * The run id is the thread id, so every run needs its own. A key repeats if a
+ * thread id is used again after its checkpoints are released, which LangGraph4j
+ * does by default when a run finishes. Stage names must be unique in the graph,
+ * subgraphs included, and a subgraph's state must carry the trace channel. A
+ * compiled subgraph with its own saver runs under its own thread id.
+ *
+ * The node fails if the run has no thread id.
+ */
+fun <S : AgentState> tracedWithKey(
+    stage: String,
+    graph: GraphDef,
+    body: (S, String) -> Map<String, Any>,
+): AsyncNodeActionWithConfig<S> = AsyncNodeActionWithConfig.node_async(
+    NodeActionWithConfig<S> { state, config ->
+        step(stage, graph, state) { id ->
+            val runId = checkNotNull(config.threadId().orElse(null)) {
+                "An idempotency key needs a thread id: set RunnableConfig.threadId to the run id"
+            }
+            body(state, TraceSteps.idempotencyKey(runId, id))
         }
-        update + (TRACE_KEY to listOf(TraceSteps.next(stage, preds, existing)))
     },
 )
+
+/** Runs [body] with the id of the step being taken and records that step. */
+private fun step(
+    stage: String,
+    graph: GraphDef,
+    state: AgentState,
+    body: (stepId: String) -> Map<String, Any>,
+): Map<String, Any> {
+    val existing = state.trace()
+    val next = TraceSteps.next(stage, graph.preds[stage].orEmpty(), existing)
+    val update = try {
+        body(next.id)
+    } catch (e: Exception) {
+        throw TracedFailure(next.copy(ok = false, note = e.message), e)
+    }
+    return update + (TRACE_KEY to listOf(next))
+}
 
 /** The [TracedFailure] behind an exception thrown by a graph run, however deeply it is wrapped. */
 fun Throwable.tracedFailure(): TracedFailure? =

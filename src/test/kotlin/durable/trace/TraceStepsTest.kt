@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -101,6 +102,17 @@ class TraceStepsTest {
             steps = TraceSteps.cap(steps + step, 1)
         }
         assertEquals(issued.distinct(), issued)
+    }
+
+    @Test
+    fun `idempotency key joins the run id and step id`() {
+        assertEquals("run-1/D#0", TraceSteps.idempotencyKey("run-1", d.id))
+    }
+
+    @Test
+    fun `idempotency keys cannot collide through separators`() {
+        assertNotEquals(TraceSteps.idempotencyKey("a/b", "c#0"), TraceSteps.idempotencyKey("a", "b/c#0"))
+        assertNotEquals(TraceSteps.idempotencyKey("a", "b/c#0"), TraceSteps.idempotencyKey("a", "b%2Fc#0"))
     }
 
     @Test

@@ -50,6 +50,16 @@ object TraceSteps {
         return TraceStep("$stage#$n", stage, parents, ok, note)
     }
 
+    /**
+     * A key for a node's side effects, to send to the system that performs them.
+     * It is the same each time the step reruns from the same state, and differs
+     * between steps of a run. [runId] must not be reused for another run.
+     *
+     * Slashes in [stepId] are escaped, so the last slash always separates the two.
+     */
+    fun idempotencyKey(runId: String, stepId: String): String =
+        "$runId/${stepId.replace("%", "%25").replace("/", "%2F")}"
+
     /** [id] and everything that led to it, oldest first. Parents that were trimmed are skipped. */
     fun ancestors(steps: List<TraceStep>, id: String): List<TraceStep> {
         val byId = steps.associateBy { it.id }

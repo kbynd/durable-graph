@@ -24,7 +24,7 @@ No linter is configured.
 ## Architecture
 
 - **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (in-memory and Postgres). `Trace` walks the `parents` seqs on `RUN_STARTED` / `NODE_COMPLETED` / `NODE_FAILED` events. Nothing in `src/main` writes node events yet.
-- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `traced` (wraps a node body), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
+- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `traced` (wraps a node body), `tracedWithKey` (also passes the idempotency key, run id plus step id), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
 ### Checkpoint saver (spike) and runner (not built)
@@ -39,6 +39,8 @@ No linter is configured.
 - The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
 - The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
 - A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
+- Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
+- In LangGraph4j 1.9.10 a compiled subgraph blocks resume if it has no saver, or if the run stopped before it started (`spikes/langgraph4j/README.md`, finding 5).
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
@@ -59,4 +61,4 @@ No linter is configured.
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
 
-Steps 1.1 and 1.2 are done (go), and 1.3 and 1.4 are done. Next in phase 1: expose the idempotency key (1.5).
+Steps 1.1 and 1.2 are done (go), and 1.3 to 1.5 are done. Next in phase 1: add tracing to an existing graph with one declaration of edges (1.6).
