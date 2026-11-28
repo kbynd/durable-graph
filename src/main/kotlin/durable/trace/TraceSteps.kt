@@ -1,5 +1,7 @@
 package durable.trace
 
+import java.io.Serializable
+
 /**
  * One hop in a run, as it lives inside graph state (an appender channel).
  *
@@ -14,7 +16,7 @@ data class TraceStep(
     val parents: List<String>,
     val ok: Boolean = true,
     val note: String? = null,
-)
+) : Serializable // graph state is checkpointed, by default with Java serialization
 
 /** Thrown by a traced node on failure: the state update is lost, so carry the step with the exception. */
 class TracedFailure(val step: TraceStep, cause: Throwable) : RuntimeException(step.note, cause)

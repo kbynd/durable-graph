@@ -15,6 +15,7 @@ Use the wrapper. The toolchain is pinned to JDK 17, which must be installed (no 
 ./gradlew build                                                   # compile and test
 ./gradlew test --tests durable.trace.TraceStepsTest               # one class
 ./gradlew test --tests 'durable.trace.TraceStepsTest.step ids*'   # one test
+./gradlew :spikes:langgraph4j:test                                # spike module only
 ```
 
 No linter is configured.
@@ -25,14 +26,17 @@ No linter is configured.
 - **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in a graph-state appender channel. `integration/langgraph4j/TracedNodes.kt` wraps node bodies with it and carries failed steps on `TracedFailure`.
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
-### Planned (not built)
+### Checkpoint saver (spike) and runner (not built)
 
-A `BaseCheckpointSaver` implementation over `HistoryStore`: each save appends the whole checkpoint (state, node, next node), and a hydrator returns a LangGraph4j `Checkpoint` from the log. A runner claims a whole run with a lease, appends a claim event, and resumes the graph.
+`spikes/langgraph4j` holds `EventLogSaver`, a `BaseCheckpointSaver` over `HistoryStore`: each save appends the whole checkpoint, and a fold over the log hydrates it. Its results and limits are in `spikes/langgraph4j/README.md`; read that before building the real module (step 2.4). A runner (phase 3) will claim a whole run with a lease, append a claim event, and resume the graph.
 
 ### Invariants
 
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
+- The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
+- LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
+- Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
 
 ## Decisions already made
@@ -53,4 +57,4 @@ A `BaseCheckpointSaver` implementation over `HistoryStore`: each save appends th
 - `integration/langgraph4j/TracedNodes.kt` is **UNVERIFIED**: not in a source set, written from docs, never compiled.
 - Known trace gap (step 1.4): with conditional routes or loops, a join can list a parent from a branch that did not run this time.
 
-Next: phase 1, starting with the LangGraph4j 1.9.10 resume spike (1.1) and the minimal checkpoint saver spike (1.2).
+Steps 1.1 and 1.2 are done (go). Next in phase 1: make `trace-langgraph4j` a module (1.3), then 1.4.

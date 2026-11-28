@@ -13,6 +13,10 @@ enum class Kind {
     SNAPSHOT,
     CONTEXT_COMPACTED,
     RUN_COMPLETED,
+    /** A whole LangGraph4j checkpoint: a new one, or a replacement of an earlier one. */
+    CHECKPOINT_SAVED,
+    /** The checkpoints saved so far no longer resume the run; they stay in the log. */
+    CHECKPOINTS_RELEASED,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */
