@@ -9,13 +9,14 @@ Kotlin library that adds a causal trace, a durable event log and ADK context to 
 
 ## Commands
 
-Use the wrapper. The toolchain is pinned to JDK 17, which must be installed (no toolchain download is configured).
+Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.properties`) are pinned to JDK 17, which must be installed (no download is configured). An `IllegalArgumentException` naming a Java version from `compileKotlin` means an older Kotlin daemon on a newer JDK is being reused (an IDE can start one): stop that process.
 
 ```sh
 ./gradlew build                                                   # compile and test
 ./gradlew test --tests durable.trace.TraceStepsTest               # one class
 ./gradlew test --tests 'durable.trace.TraceStepsTest.step ids*'   # one test
-./gradlew :spikes:langgraph4j:test                                # spike module only
+./gradlew :trace-langgraph4j:test                                 # one module
+./gradlew :spikes:langgraph4j:test
 ```
 
 No linter is configured.
@@ -23,7 +24,7 @@ No linter is configured.
 ## Architecture
 
 - **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (in-memory and Postgres). `Trace` walks the `parents` seqs on `RUN_STARTED` / `NODE_COMPLETED` / `NODE_FAILED` events. Nothing in `src/main` writes node events yet.
-- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in a graph-state appender channel. `integration/langgraph4j/TracedNodes.kt` wraps node bodies with it and carries failed steps on `TracedFailure`.
+- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `traced` (wraps a node body), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
 ### Checkpoint saver (spike) and runner (not built)
@@ -35,6 +36,7 @@ No linter is configured.
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
 - The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
+- The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
@@ -54,7 +56,6 @@ No linter is configured.
 
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
-- `integration/langgraph4j/TracedNodes.kt` is **UNVERIFIED**: not in a source set, written from docs, never compiled.
 - Known trace gap (step 1.4): with conditional routes or loops, a join can list a parent from a branch that did not run this time.
 
-Steps 1.1 and 1.2 are done (go). Next in phase 1: make `trace-langgraph4j` a module (1.3), then 1.4.
+Steps 1.1 and 1.2 are done (go), and 1.3 is done. Next in phase 1: correct parents for conditional routes and loops (1.4).

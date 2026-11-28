@@ -8,7 +8,7 @@ repositories {
 
 dependencies {
     implementation(project(":"))
-    api("org.bsc.langgraph4j:langgraph4j-core:1.9.10")
+    api("org.bsc.langgraph4j:langgraph4j-core:${property("langgraph4jVersion")}")
     testImplementation(kotlin("test"))
     testImplementation(platform("org.junit:junit-bom:5.10.5"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
