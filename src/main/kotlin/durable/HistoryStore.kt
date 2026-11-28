@@ -20,6 +20,6 @@ interface HistoryStore {
     /** Events with seq >= [fromSeq], oldest first. */
     fun read(runId: String, fromSeq: Long = 0, limit: Int = Int.MAX_VALUE): List<WorkflowEvent>
 
-    /** The newest event of [kind], or null. Used to find the latest snapshot. */
+    /** The newest event of [kind], or null. Used to find the latest checkpoint or snapshot. */
     fun latest(runId: String, kind: Kind): WorkflowEvent?
 }

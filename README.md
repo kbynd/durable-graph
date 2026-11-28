@@ -1,23 +1,24 @@
 # durable-graph
 
-Cadence-style durable execution for static agent graphs, in Kotlin.
+Causal trace, durable event log and context layers for [LangGraph4j](https://github.com/langgraph4j/langgraph4j) graphs, in Kotlin. A prototype, not yet a library.
 
-- **Event log is the source of truth.** `WorkflowEvent`s are append-only, per run, with optimistic concurrency on `(run_id, seq)`.
-- **Graph is data, so hydration is a fold** (`Hydrator`), not a replay of user code. Snapshots shorten the fold.
-- **Trace is free.** Each `NODE_COMPLETED` / `NODE_FAILED` event lists its parents' seqs (adjacency list); `Trace` walks them.
-- **Node bodies are activities.** `schedule` -> run with `idempotencyKey` -> `complete` / `fail`.
-- **Context layer later.** Events carry a `conversational` flag so an ADK `BaseSessionService` adapter can expose only model-relevant events and let ADK's compaction do summarising.
+LangGraph4j drives execution. This project plugs in around it:
 
-## Layout
-- `Events.kt` event schema, `HistoryStore.kt` SPI, `InMemoryHistoryStore.kt`, `PostgresHistoryStore.kt`
-- `Graph.kt` `GraphDef`, `RunState`, `Hydrator`; `DurableRun.kt` driver; `Trace.kt`
-- `src/test/kotlin/durable/SelfCheck.kt` dependency-free checks (run `main`)
+- **Trace.** Each node run records a step with the ids of its parents, so a failure shows the path that led to it.
+- **Event log.** Append-only per run, with optimistic concurrency on `(run_id, seq)`. It is the source of truth.
+- **Checkpoint saver (planned).** Rebuilds LangGraph4j checkpoints from the log.
+- **Context (planned).** Events carry a `conversational` flag so an ADK `BaseSessionService` adapter can expose only model-relevant events.
+
+## Build
+
+Requires JDK 17.
+
+```sh
+./gradlew build
+```
 
 ## Status
-- Self-checks pass (compiled with Kotlin 2.0.21).
-- `PostgresHistoryStore` is written but untested against a real database.
-- Not built with Gradle yet (plugin portal unreachable from the cloud workspace).
 
-## Known gaps
-- No conditional routing (a run completes when every node has completed).
-- No ADK adapter yet; no timers/retry policy; payloads are plain strings.
+- `PostgresHistoryStore` is written but untested against a real database.
+- The LangGraph4j wrapper in `integration/` has never been compiled.
+- No checkpoint saver, runner or ADK adapter yet.

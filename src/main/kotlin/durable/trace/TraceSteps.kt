@@ -3,7 +3,7 @@ package durable.trace
 /**
  * One hop in a run, as it lives inside graph state (an appender channel).
  *
- * Ids are "<stage>#<n>" where n counts earlier runs of that stage, so loops get
+ * Ids are "<stage>#<n>" where n numbers the runs of that stage from 0, so loops get
  * distinct ids and parallel branches can be computed independently from the same
  * state snapshot without agreeing on a shared counter.
  */
@@ -32,7 +32,8 @@ object TraceSteps {
         ok: Boolean = true,
         note: String? = null,
     ): TraceStep {
-        val n = existing.count { it.stage == stage }
+        // Highest number so far, not a count: cap() may have dropped earlier runs.
+        val n = existing.filter { it.stage == stage }.maxOfOrNull { it.id.substringAfterLast('#').toInt() + 1 } ?: 0
         val parents = preds.mapNotNull { p -> existing.lastOrNull { it.stage == p }?.id }
         return TraceStep("$stage#$n", stage, parents, ok, note)
     }
@@ -57,7 +58,18 @@ object TraceSteps {
         "${s.id}$from$status"
     }
 
-    /** Keeps the newest [max] steps so state (and checkpoints) cannot grow without bound. */
-    fun cap(steps: List<TraceStep>, max: Int): List<TraceStep> =
-        if (steps.size <= max) steps else steps.takeLast(max)
+    /**
+     * Trims to [max] steps, oldest first, so state (and checkpoints) cannot grow
+     * without bound. The latest step of every stage is always kept, because step
+     * numbering and parent lookup depend on it; the result can therefore exceed
+     * [max] when there are more than [max] stages. Remaining room goes to the
+     * newest other steps.
+     */
+    fun cap(steps: List<TraceStep>, max: Int): List<TraceStep> {
+        if (steps.size <= max) return steps
+        val latest = steps.indices.groupBy { steps[it].stage }.values.map { it.last() }.toSet()
+        val room = (max - latest.size).coerceAtLeast(0)
+        val others = steps.indices.filter { it !in latest }.takeLast(room)
+        return (latest + others).sorted().map { steps[it] }
+    }
 }
