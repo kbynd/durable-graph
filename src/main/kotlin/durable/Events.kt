@@ -1,0 +1,43 @@
+package durable
+
+/** Bump when the stored shape of [WorkflowEvent] changes; every event carries it. */
+const val SCHEMA_VERSION = 1
+
+enum class Kind {
+    RUN_STARTED,
+    NODE_SCHEDULED,
+    NODE_COMPLETED,
+    NODE_FAILED,
+    SIGNAL,
+    TIMER_FIRED,
+    SNAPSHOT,
+    CONTEXT_COMPACTED,
+    RUN_COMPLETED,
+}
+
+/** What a caller appends. The store assigns `seq` and the timestamp. */
+data class NewEvent(
+    val kind: Kind,
+    val node: String? = null,
+    /** Seqs of the events this one causally follows (the adjacency list). */
+    val parents: List<Long> = emptyList(),
+    val payload: String? = null,
+    /**
+     * True for events a context builder (e.g. ADK) may show the model.
+     * Scheduling and timer noise stays false.
+     */
+    val conversational: Boolean = false,
+)
+
+/** What a store returns. Append-only and immutable once written. */
+data class WorkflowEvent(
+    val runId: String,
+    val seq: Long,
+    val kind: Kind,
+    val node: String?,
+    val parents: List<Long>,
+    val payload: String?,
+    val conversational: Boolean,
+    val schemaVersion: Int,
+    val tsMillis: Long,
+)
