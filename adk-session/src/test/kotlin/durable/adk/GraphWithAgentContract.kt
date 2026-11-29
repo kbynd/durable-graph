@@ -81,6 +81,22 @@ abstract class GraphWithAgentContract {
     }
 
     @Test
+    fun `an empty reply does not count as an answer`() {
+        val sessions = LogSessionService(store)
+        sessions.createSession(APP, USER, ConcurrentHashMap<String, Any>(), "r").blockingGet()
+        // A model can return nothing at all, for example Ollama on its first request with tools.
+        val model = ScriptedLlm { if (it == 1) "" else "answer" }
+        val runner = runner(sessions, model, null)
+        fun ask() = runner.runOnce(sessions, USER, "r", "turn-1", content("user", "question")).blockingGet()
+
+        assertEquals("", ask().last().content().get().text().orEmpty())
+        assertEquals("answer", ask().last().content().get().text())
+        assertEquals("answer", ask().last().content().get().text())
+
+        assertEquals(2, model.requests.size)
+    }
+
+    @Test
     fun `a turn without an answer is run again`() {
         val sessions = LogSessionService(store)
         sessions.createSession(APP, USER, ConcurrentHashMap(), "r").blockingGet()
