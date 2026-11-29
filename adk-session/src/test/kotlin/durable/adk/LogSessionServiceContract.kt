@@ -12,10 +12,14 @@ import com.google.genai.types.Content
 import com.google.genai.types.FunctionCall
 import com.google.genai.types.FunctionResponse
 import com.google.genai.types.Part
+import durable.Cleanup
 import durable.ConcurrencyException
+import durable.ErasableStore
+import durable.InMemoryConversationRegistry
 import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
+import durable.Subject
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.test.Test
@@ -64,6 +68,53 @@ abstract class LogSessionServiceContract {
     }
 
     private fun texts(session: Session) = session.events().mapNotNull { it.content().orElse(null)?.text() }
+
+    private val registry = InMemoryConversationRegistry()
+
+    private fun owned(subjectOf: (String, String) -> Subject = { _, user -> Subject.known(user) }) =
+        LogSessionService(store, registry, subjectOf = subjectOf)
+
+    private fun cleanup() = Cleanup(store as ErasableStore, registry)
+
+    @Test
+    fun `sessions and user state are recorded as the user's, app state as nobody's`() {
+        val sessions = owned()
+        create(state = mapOf("user:name" to "Ann", "app:motd" to "hi"), on = sessions)
+        create("t", on = sessions)
+        val recorded = registry.of(Subject.known(USER))
+        assertEquals(
+            listOf("adk/user/$APP/$USER" to true, log to false, "adk/session/$APP/$USER/t" to false).toSet(),
+            recorded.map { it.logId to it.shared }.toSet(),
+        )
+        assertNull(registry.get("adk/app/$APP"))
+    }
+
+    @Test
+    fun `the application says who a user is`() {
+        create(on = owned { app, user -> Subject.anonymous("$app:$user") })
+        assertEquals(listOf(log), registry.of(Subject.anonymous("$APP:$USER")).map { it.logId })
+        assertFailsWith<SessionException> { create(on = owned()) }
+    }
+
+    @Test
+    fun `erasing a user takes their sessions and state, and they can start afresh`() {
+        val sessions = owned()
+        val old = create(state = mapOf("user:name" to "Ann", "app:motd" to "hi", "own" to 1), on = sessions)
+        sessions.appendEvent(old, event("secret")).blockingGet()
+
+        assertEquals(2, cleanup().erase(Subject.known(USER)))
+
+        assertEquals(emptyList(), store.read(log))
+        assertEquals(emptyList(), store.read("adk/user/$APP/$USER"))
+        assertNull(sessions.getSession(APP, USER, "s", Optional.empty()).blockingGet())
+        // A writer holding the old session cannot bring it back.
+        assertFailsWith<SessionException> { sessions.appendEvent(old, event("late")).blockingGet() }
+        assertContains(assertFailsWith<SessionException> { create(on = sessions) }.message!!, "was erased")
+        assertEquals(emptyList(), registry.of(Subject.known(USER)))
+
+        val fresh = create("new", state = mapOf("user:lang" to "en"), on = sessions)
+        assertEquals(mapOf<String, Any>("user:lang" to "en", "app:motd" to "hi"), HashMap(fresh.state()))
+    }
 
     @Test
     fun `tool calls and state changes survive a round trip`() {

@@ -113,6 +113,9 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
         }
     }
 
+    override fun remove(runId: String): Boolean =
+        update("DELETE FROM durable_runs WHERE run_id = ?") { setString(1, runId) }
+
     private fun info(rs: ResultSet) = RunInfo(
         runId = rs.getString("run_id"),
         status = RunStatus.valueOf(rs.getString("status")),

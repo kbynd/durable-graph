@@ -50,6 +50,23 @@ internal object PostgresSchema {
             "DROP INDEX durable_runs_due",
             "CREATE INDEX durable_runs_due ON durable_runs (due_at) WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING')",
         ),
+        // 5: whose each conversation is, and the marks of erased logs. Times are epoch milliseconds.
+        listOf(
+            """
+            CREATE TABLE durable_conversations (
+                log_id         TEXT    PRIMARY KEY,
+                subject_kind   TEXT    NOT NULL,
+                subject_id     TEXT    NOT NULL,
+                shared         BOOLEAN NOT NULL,
+                started_at     BIGINT  NOT NULL,
+                last_active_at BIGINT  NOT NULL,
+                held_until     BIGINT  NOT NULL DEFAULT 0
+            )
+            """.trimIndent(),
+            "CREATE INDEX durable_conversations_subject ON durable_conversations (subject_kind, subject_id)",
+            "CREATE INDEX durable_conversations_quiet ON durable_conversations (subject_kind, last_active_at)",
+            "CREATE TABLE durable_erased (mark TEXT PRIMARY KEY, erased_at BIGINT NOT NULL)",
+        ),
     )
 
     val version = migrations.size

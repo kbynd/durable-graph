@@ -36,12 +36,16 @@ No linter is configured.
 ### Checkpoint saver and sessions
 
 - `checkpoint-saver`: `EventLogCheckpointSaver` appends each checkpoint whole and a fold rebuilds them. It also stores `NODE_RESULT` events for `reusing()`, and starts or releases compiled subgraphs.
+- Deletion (core): `ConversationRegistry` says whose each log is (`PostgresConversationRegistry`), `ErasableStore` erases, `Cleanup` applies `Retention`.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
 - `runner`: `Runner` leases runs from a `RunQueue` (`InMemoryRunQueue`; `PostgresRunQueue`; contract in `testkit`), claims the log through `saver.claim`, and resumes. The queue is mutable scheduling state; checkpoints stay in the log.
 - `spikes/` are superseded by these modules; their READMEs record how LangGraph4j and ADK behave.
 
 ### Invariants
 
+- Events are never edited; erasure removes a whole log with its subgraph logs and leaves a hashed mark. Every append checks the mark under a lock on the log's family, so an erasure cannot be overtaken.
+- Retention is the deployment's: no period is built in, and `Cleanup` erases by age only what is quiet in the log, not pending in the queue, and unchanged since it looked (`erase(ifNextSeq)`). It removes the log first and the registry record last.
+- Record an owner before writing a conversation's first event.
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
 - A parent is a declared predecessor's latest step that nothing has followed. `cap` records that in `followed` before dropping steps, and merging must keep the mark. An untraced node breaks this.
@@ -87,4 +91,4 @@ No linter is configured.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
 - Phase 3: steps 3.1 to 3.4 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: signals beyond wake.
-- Open decision: how user data is deleted from an append-only log.
+- Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.

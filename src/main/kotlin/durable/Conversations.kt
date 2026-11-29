@@ -1,0 +1,150 @@
+package durable
+
+import java.time.Instant
+
+/** Whether the application knows who a person is. Each can be kept for a different time. */
+enum class SubjectKind { KNOWN, ANONYMOUS }
+
+/** Whose data a conversation is. [id] is the application's: a user id, or one it made up for a visitor. */
+data class Subject(val kind: SubjectKind, val id: String) {
+    init {
+        require(id.isNotBlank()) { "a subject needs an id" }
+    }
+
+    companion object {
+        fun known(id: String) = Subject(SubjectKind.KNOWN, id)
+        fun anonymous(id: String) = Subject(SubjectKind.ANONYMOUS, id)
+    }
+}
+
+/**
+ * A log that holds one subject's data. [shared] marks one that serves several of
+ * the subject's conversations, such as an ADK user's state. [lastActiveAt] is
+ * when it was last known to be in use: the log itself may have newer events.
+ */
+data class Conversation(
+    val logId: String,
+    val subject: Subject,
+    val startedAt: Instant,
+    val lastActiveAt: Instant,
+    val shared: Boolean = false,
+)
+
+/**
+ * Who each conversation belongs to, so that a person's data can be found and
+ * erased. Unlike the event log it changes in place. It holds no retention rule:
+ * see [Cleanup].
+ *
+ * Times are the callers', and are kept to the millisecond.
+ */
+interface ConversationRegistry {
+    /**
+     * Records that [logId] belongs to [subject], unless it is already recorded.
+     * Returns the record that now stands, which may name another subject.
+     * [logId] must not be a subgraph's: that goes with its run.
+     */
+    fun register(logId: String, subject: Subject, at: Instant, shared: Boolean = false): Conversation
+
+    fun get(logId: String): Conversation?
+
+    /** Everything recorded for [subject], oldest first. */
+    fun of(subject: Subject): List<Conversation>
+
+    /** Gives all of [from]'s conversations to [to], as when a visitor signs in. Returns how many. */
+    fun reassign(from: Subject, to: Subject): Int
+
+    /**
+     * Up to [limit] conversations last active no later than the cutoff for their
+     * kind, longest quiet first. A null cutoff selects none of that kind. Each is
+     * then held until [holdUntil]: no call with an earlier [now] returns it.
+     */
+    fun claimQuiet(
+        now: Instant,
+        anonymousCutoff: Instant?,
+        knownCutoff: Instant?,
+        limit: Int,
+        holdUntil: Instant,
+    ): List<Conversation>
+
+    /** Notes that the conversation was in use at [at]. Never moves its last activity back. */
+    fun active(logId: String, at: Instant)
+
+    /** Keeps [claimQuiet] from returning the conversation before [until]. */
+    fun hold(logId: String, until: Instant)
+
+    fun remove(logId: String)
+}
+
+/** The checks every registry makes on [ConversationRegistry.register]. */
+fun requireRegistrable(logId: String, subject: Subject) {
+    requireStorable(logId, listOf(NewEvent(Kind.SIGNAL, payload = subject.id)))
+    require(logFamily(logId) == logId) { "$logId is a subgraph's log: register its run" }
+}
+
+/** For tests and single-process use. Same contract as any durable registry. */
+class InMemoryConversationRegistry : ConversationRegistry {
+    private class Entry(var conversation: Conversation, var heldUntil: Instant)
+
+    private val entries = LinkedHashMap<String, Entry>()
+
+    private fun Instant.millis() = Instant.ofEpochMilli(toEpochMilli())
+
+    @Synchronized
+    override fun register(logId: String, subject: Subject, at: Instant, shared: Boolean): Conversation {
+        requireRegistrable(logId, subject)
+        return entries.getOrPut(logId) {
+            Entry(Conversation(logId, subject, at.millis(), at.millis(), shared), Instant.EPOCH)
+        }.conversation
+    }
+
+    @Synchronized
+    override fun get(logId: String): Conversation? = entries[logId]?.conversation
+
+    @Synchronized
+    override fun of(subject: Subject): List<Conversation> =
+        entries.values.map { it.conversation }.filter { it.subject == subject }.sortedBy { it.startedAt }
+
+    @Synchronized
+    override fun reassign(from: Subject, to: Subject): Int {
+        requireStorable(to.id, emptyList())
+        val theirs = entries.values.filter { it.conversation.subject == from }
+        theirs.forEach { it.conversation = it.conversation.copy(subject = to) }
+        return theirs.size
+    }
+
+    @Synchronized
+    override fun claimQuiet(
+        now: Instant,
+        anonymousCutoff: Instant?,
+        knownCutoff: Instant?,
+        limit: Int,
+        holdUntil: Instant,
+    ): List<Conversation> = entries.values
+        .filter { entry ->
+            val c = entry.conversation
+            val cutoff = if (c.subject.kind == SubjectKind.ANONYMOUS) anonymousCutoff else knownCutoff
+            cutoff != null && c.lastActiveAt <= cutoff.millis() && entry.heldUntil <= now.millis()
+        }
+        .sortedBy { it.conversation.lastActiveAt }
+        .take(limit)
+        .onEach { it.heldUntil = holdUntil.millis() }
+        .map { it.conversation }
+
+    @Synchronized
+    override fun active(logId: String, at: Instant) {
+        val entry = entries[logId] ?: return
+        if (at.millis() > entry.conversation.lastActiveAt) {
+            entry.conversation = entry.conversation.copy(lastActiveAt = at.millis())
+        }
+    }
+
+    @Synchronized
+    override fun hold(logId: String, until: Instant) {
+        entries[logId]?.heldUntil = until.millis()
+    }
+
+    @Synchronized
+    override fun remove(logId: String) {
+        entries.remove(logId)
+    }
+}

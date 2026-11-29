@@ -1,8 +1,12 @@
 package durable.postgres
 
 import durable.ConcurrencyException
+import durable.ErasableStore
+import durable.LogErasedException
+import durable.erasureMark
+import durable.logFamily
+import durable.subgraphPrefix
 import durable.HeadReading
-import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
 import durable.RunCatalog
@@ -24,15 +28,18 @@ import javax.sql.DataSource
 class PostgresHistoryStore(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
-) : HistoryStore, RunCatalog, HeadReading {
+) : ErasableStore, RunCatalog, HeadReading {
 
     /** Creates or upgrades the tables. Safe to call at every start. */
     fun migrate() {
         PostgresSchema.migrate(ds)
     }
 
+    private fun startingWith(prefix: String) =
+        prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
     override fun runIds(prefix: String): List<String> {
-        val pattern = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        val pattern = startingWith(prefix)
         return ds.connection.use { c ->
             c.prepareStatement(
                 "SELECT DISTINCT run_id COLLATE \"C\" AS id FROM workflow_events WHERE run_id LIKE ? ORDER BY id",
@@ -56,7 +63,10 @@ class PostgresHistoryStore(
         try {
             ds.connection.use { c ->
                 c.transaction {
-                    val actual = nextSeq(c, runId)
+                    // Shared among appends, and exclusive to an erasure of the same run: so the
+                    // check below cannot miss one that is going on.
+                    lock(c, runId, shared = true)
+                    val actual = writablePosition(c, runId)
                     if (actual != expectedNextSeq) {
                         throw ConcurrencyException("run $runId: expected seq $expectedNextSeq but log is at $actual")
                     }
@@ -69,6 +79,54 @@ class PostgresHistoryStore(
             throw e
         }
         return expectedNextSeq + events.size
+    }
+
+    override fun erase(logId: String, forever: Boolean, ifNextSeq: Long?): Boolean = ds.connection.use { c ->
+        c.transaction {
+            lock(c, logId, shared = false)
+            if (ifNextSeq != null && nextSeq(c, logId) != ifNextSeq) return@transaction false
+            if (forever) {
+                c.prepareStatement(
+                    "INSERT INTO durable_erased (mark, erased_at) VALUES (?, ?) ON CONFLICT (mark) DO NOTHING",
+                ).use { ps ->
+                    ps.setString(1, erasureMark(logId))
+                    ps.setLong(2, clock())
+                    ps.executeUpdate()
+                }
+            }
+            val prefix = subgraphPrefix(logId)
+            val children = if (prefix == null) "" else " OR run_id LIKE ?"
+            c.prepareStatement("DELETE FROM workflow_events WHERE run_id = ?$children").use { ps ->
+                ps.setString(1, logId)
+                if (prefix != null) ps.setString(2, startingWith(prefix))
+                ps.executeUpdate()
+            }
+            true
+        }
+    }
+
+    /** Held to the end of the transaction. */
+    private fun lock(c: Connection, logId: String, shared: Boolean) {
+        val function = if (shared) "pg_advisory_xact_lock_shared" else "pg_advisory_xact_lock"
+        c.prepareStatement("SELECT $function($LOCKS, hashtext(?))").use { ps ->
+            ps.setString(1, logFamily(logId))
+            ps.executeQuery().close()
+        }
+    }
+
+    /** The next seq of a log that may be written to, in one statement. */
+    private fun writablePosition(c: Connection, logId: String): Long = c.prepareStatement(
+        "SELECT EXISTS (SELECT 1 FROM durable_erased WHERE mark IN (?, ?)), " +
+            "(SELECT COALESCE(MAX(seq) + 1, 0) FROM workflow_events WHERE run_id = ?)",
+    ).use { ps ->
+        ps.setString(1, erasureMark(logId))
+        ps.setString(2, erasureMark(logFamily(logId)))
+        ps.setString(3, logId)
+        ps.executeQuery().use { rs ->
+            rs.next()
+            if (rs.getBoolean(1)) throw LogErasedException(logId)
+            rs.getLong(2)
+        }
     }
 
     private fun insert(c: Connection, runId: String, firstSeq: Long, events: List<NewEvent>) {
@@ -151,5 +209,10 @@ class PostgresHistoryStore(
             schemaVersion = schemaVersion,
             tsMillis = rs.getLong("ts_millis"),
         )
+    }
+
+    private companion object {
+        /** The first key of the advisory locks on logs; the second is a hash of the run. */
+        const val LOCKS = 726_611
     }
 }

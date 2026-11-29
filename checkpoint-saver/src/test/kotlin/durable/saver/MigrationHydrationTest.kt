@@ -1,5 +1,6 @@
 package durable.saver
 
+import durable.InMemoryHistoryStore
 import durable.postgres.PostgresHistoryStore
 import durable.testkit.TestPostgres
 import org.bsc.langgraph4j.GraphInput
@@ -22,8 +23,21 @@ class MigrationHydrationTest {
                 )
             }
         }
-        val old = PostgresHistoryStore(ds)
+        // The store writes only to a migrated database, so the old rows go in directly.
+        val old = InMemoryHistoryStore()
         diamond().compile(compileConfig(saver(old), interruptBefore = "D")).invoke(GraphInput.args(emptyMap()), config("r"))
+        ds.connection.use { c ->
+            c.prepareStatement(
+                "INSERT INTO workflow_events (run_id, seq, kind, node, payload, schema_version, ts_millis) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ).use { ps ->
+                old.read("r").forEach {
+                    listOf(it.runId, it.seq, it.kind.name, it.node, it.payload, it.schemaVersion, it.tsMillis)
+                        .forEachIndexed { i, value -> ps.setObject(i + 1, value) }
+                    ps.executeUpdate()
+                }
+            }
+        }
 
         val migrated = PostgresHistoryStore(ds).apply { migrate() }
         val result = diamond().compile(compileConfig(saver(migrated), interruptBefore = "D"))

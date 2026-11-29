@@ -224,7 +224,7 @@ app.invoke(GraphInput.args(emptyMap()), config)
 - **The thread id is the run id.** Give each run its own.
 - **Use one serializer** for the graph and the saver.
 - `migrate()` is safe to call at every start. The database encoding must be UTF8.
-- Nothing is ever updated or deleted. A finished run's history stays in the database.
+- Events are never edited. A finished run's history stays in the database until you [erase it](#deleting-user-data).
 - Pass the store a pooled `DataSource`: it opens a connection for each operation.
 
 ### Skipping work that already finished
@@ -406,7 +406,82 @@ val runner = Runner(
 
 ### Not built yet
 
-Cancelling a run, and removing finished runs from the queue.
+Cancelling a run. Finished runs stay in the queue until [erased](#deleting-user-data).
+
+## Deleting user data
+
+Events are never edited, but a **whole conversation can be erased**. The library provides the means; **your deployment sets the policy**. Nothing is erased unless you ask for it or set a retention period.
+
+### 1. Say whose each conversation is
+
+```kotlin
+val conversations = PostgresConversationRegistry(dataSource).apply { migrate() }
+
+// Graph runs
+val runner = Runner(app, saver, store, queue, conversations = conversations)
+runner.submit("chat-42", input, subject = Subject.anonymous("a-7f3c"))
+
+// ADK sessions: a known user with the session's user id, unless you say otherwise
+val sessions = LogSessionService(store, conversations) { _, userId ->
+    if (userId.startsWith("a-")) Subject.anonymous(userId) else Subject.known(userId)
+}
+
+// A visitor signs in
+conversations.reassign(from = Subject.anonymous("a-7f3c"), to = Subject.known("user-123"))
+```
+
+- **This cannot be filled in reliably later**, so record it from the start. A retention period can be set at any time.
+- Give anonymous visitors an id of their own, so that one person's data can be found.
+- Without the runner, call `conversations.register(runId, subject, Instant.now())` before the first write.
+- Conversations created without a registry are not recorded, and are never erased until you register them.
+- `reassign` changes who owns a conversation, not the user id ADK stored it under.
+
+### 2. Erase one subject on request
+
+```kotlin
+Cleanup(store, conversations, queue).erase(Subject.known("user-123"))
+```
+
+This takes everything recorded for them at once, however recent: logs, compiled subgraph logs, ADK user state and queue rows. A run in progress can write nothing more, but **the node it is running still runs to its end**. If the call fails, call it again. If the person may be chatting at that moment, call it again afterwards: a turn being saved during the erasure can bring back their ADK user state.
+
+### 3. Erase old conversations on a schedule
+
+```kotlin
+val cleanup = Cleanup(
+    store, conversations, queue,
+    Retention(anonymous = Duration.ofDays(30), known = null),   // null keeps for ever
+)
+do {
+    val report = cleanup.run(limit = 1_000)
+    report.failures.forEach { (id, error) -> log.warn("could not erase $id", error) }
+} while (report.more)
+```
+
+Run it as often as you need, with cron, a Kubernetes CronJob or a timer in your application. Runs may overlap, and a run that stops part way is finished by a later one.
+
+A conversation is erased only if:
+
+- **it is quiet**: its log has had no event for the retention period, and
+- **no work is pending**: its run is not runnable, running or sleeping. A run waiting for `wake` is kept unless `includeWaiting = true`.
+
+ADK user state is erased after the user's last conversation. Data can outlive its period by up to the time between runs.
+
+- **Always pass the queue** if runs go through one. Without it, paused work looks finished.
+- A session and a graph run are judged **separately**. A session that a long-sleeping run still needs can age out, so make the period longer than your longest pause.
+
+### What erasing does not reach
+
+- **ADK app state** belongs to nobody. Keep personal data out of it, and out of anything shared between people, such as an approval given by someone else.
+- **Backups** and Postgres's own logs and replicas keep copies until they expire. Deleted rows also stay on disk until Postgres vacuums them.
+- **Your logs, the model provider and anything a node sent elsewhere.**
+
+### Things to know
+
+- An erased id **cannot be used again**, except a user's ADK state. Writing to it throws `LogErasedException`.
+- To enforce that, the database keeps a SHA-256 hash of each erased id. It does not contain the id, but someone holding the table could test whether a guessable id was erased.
+- `_subgraph_` in a graph run id is reserved for compiled subgraphs.
+- **Upgrade every process before erasing anything.** Older versions do not check for erased logs, and would write them again.
+- Each append to Postgres now takes one more round trip. The cost has not been measured.
 
 ## Conversation context with ADK
 
@@ -439,7 +514,7 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 - One writer per session: appending to a session object that is out of date throws `ConcurrencyException`. Load the session again.
 - An event is stamped one millisecond later if it would not be later than the one before it. ADK can otherwise drop it from context.
 - `app:` and `user:` state is shared. It is saved just after the event that changed it, not atomically.
-- `deleteSession` is not supported: the log is append-only.
+- `deleteSession` is not supported: [erase](#deleting-user-data) conversations instead.
 - Every load reads the whole session log.
 - Tested with a scripted model only, not a real one.
 
@@ -452,6 +527,7 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 | `Nested subgraph '…' cannot be traced` | Flatten it into one level |
 | `An idempotency key needs a thread id` | Set `RunnableConfig.threadId` |
 | A node is missing from the trace | It was added after `addTracing()`, or not wrapped |
+| `log … was erased` | The conversation was [erased](#deleting-user-data). Use a new id |
 | `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph that is not [listed or has no saver](#compiled-subgraphs), or a run that never saved: start it with `GraphInput.args` |
 | `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)`. A runner handles this itself |
 | `the graph must be compiled with this runner's saver` | Pass the runner the same saver instance as `CompileConfig` |

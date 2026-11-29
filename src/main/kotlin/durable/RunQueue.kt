@@ -68,6 +68,9 @@ interface RunQueue {
     fun wake(runId: String): Boolean
 
     fun get(runId: String): RunInfo?
+
+    /** Forgets a run, whatever its status: a worker that has it can no longer finish it. False if unknown. */
+    fun remove(runId: String): Boolean
 }
 
 /** The checks every queue makes on [RunQueue.finish]. */

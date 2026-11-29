@@ -1,11 +1,14 @@
 package durable.runner
 
 import durable.ConcurrencyException
+import durable.ConversationRegistry
 import durable.HistoryStore
 import durable.Lease
+import durable.LogErasedException
 import durable.RunInfo
 import durable.RunQueue
 import durable.RunStatus
+import durable.Subject
 import durable.saver.ClaimedRun
 import durable.saver.EventLogCheckpointSaver
 import durable.saver.Timer
@@ -110,6 +113,8 @@ class Runner<S : AgentState>(
     private val timers: TimerPolicy<S>? = null,
     /** What timers are compared with. The queue times delays by its own clock. */
     private val clock: Clock = Clock.systemUTC(),
+    /** Where [submit] records whose each run is, so that it can be erased. */
+    private val conversations: ConversationRegistry? = null,
 ) : AutoCloseable {
 
     private val inFlight = ConcurrentHashMap<String, Lease>()
@@ -136,9 +141,22 @@ class Runner<S : AgentState>(
      * Hands a run to the runners. False if it was already submitted. Calling
      * again with the same id is safe, and finishes a submission that was cut
      * short; the first [input] stands.
+     *
+     * Give the [subject] whose data the run holds, which needs a conversation
+     * registry. It is recorded before anything is written.
      */
-    fun submit(runId: String, input: Map<String, Any> = emptyMap()): Boolean {
-        saver.submit(runId, input)
+    fun submit(runId: String, input: Map<String, Any> = emptyMap(), subject: Subject? = null): Boolean {
+        if (subject != null) {
+            val registry = checkNotNull(conversations) { "recording a subject needs a conversation registry" }
+            val holder = registry.register(runId, subject, clock.instant()).subject
+            check(holder == subject) { "run $runId already belongs to another subject" }
+        }
+        try {
+            saver.submit(runId, input)
+        } catch (e: LogErasedException) {
+            conversations?.remove(runId)
+            throw e
+        }
         return queue.submit(runId)
     }
 

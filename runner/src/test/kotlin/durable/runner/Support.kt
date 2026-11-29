@@ -2,6 +2,7 @@ package durable.runner
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import durable.ConversationRegistry
 import durable.HistoryStore
 import durable.InMemoryHistoryStore
 import durable.InMemoryRunQueue
@@ -37,6 +38,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.sql.DataSource
 
 const val VISITS = "visits"
 
@@ -118,6 +120,7 @@ fun worker(
     retry: RetryPolicy = RetryPolicy.NONE,
     timers: TimerPolicy<AgentState>? = null,
     clock: Clock = Clock.systemUTC(),
+    conversations: ConversationRegistry? = null,
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs)
@@ -135,6 +138,7 @@ fun worker(
         retry = retry,
         timers = timers,
         clock = clock,
+        conversations = conversations,
     )
     return Worker(saver, app, runner)
 }
@@ -158,7 +162,7 @@ fun HistoryStore.lastVisits(runId: String): List<String> {
     return saver.tag(config(runId), null).map { AgentState(it.checkpoints().first().state()).visits() }.orElseThrow()
 }
 
-class Backend(val store: HistoryStore, val queue: RunQueue)
+class Backend(val store: HistoryStore, val queue: RunQueue, val pool: DataSource? = null)
 
 fun memoryBackend() = Backend(InMemoryHistoryStore(), InMemoryRunQueue())
 
@@ -182,5 +186,5 @@ fun postgresBackend(url: String = TestPostgres.newDatabaseUrl()): Backend {
         },
     )
     val store = PostgresHistoryStore(pool).apply { migrate() }
-    return Backend(store, PostgresRunQueue(pool))
+    return Backend(store, PostgresRunQueue(pool), pool)
 }

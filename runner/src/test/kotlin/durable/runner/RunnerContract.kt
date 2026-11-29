@@ -1,7 +1,15 @@
 package durable.runner
 
 import durable.HistoryStore
+import durable.Cleanup
+import durable.ConversationRegistry
+import durable.ErasableStore
+import durable.InMemoryConversationRegistry
 import durable.Kind
+import durable.LogErasedException
+import durable.Subject
+import durable.postgres.PostgresConversationRegistry
+import durable.postgres.PostgresRunQueue
 import durable.NewEvent
 import durable.RunCatalog
 import durable.RunQueue
@@ -552,6 +560,53 @@ abstract class RunnerContract {
         }
         assertContains(events.handedBack.first().second, "PARALLEL")
         old.drive("r", RunStatus.DONE)
+    }
+
+    private fun Backend.conversations(): ConversationRegistry =
+        (queue as? PostgresRunQueue)?.let { PostgresConversationRegistry(pool!!) } ?: InMemoryConversationRegistry()
+
+    @Test
+    fun `a submitted run is recorded as its subject's, and only theirs`() {
+        val b = newBackend()
+        val registry = b.conversations()
+        val w = worker(b.store, b.queue, conversations = registry) { chain(it) }.tracked()
+        val ann = Subject.known("ann")
+        assertTrue(w.runner.submit("r", subject = ann))
+        assertFalse(w.runner.submit("r", subject = ann))
+        assertFailsWith<IllegalStateException> { w.runner.submit("r", subject = Subject.anonymous("v")) }
+        w.runner.submit("nobody's")
+        assertEquals(listOf("r"), registry.of(ann).map { it.logId })
+        assertEquals(null, registry.get("nobody's"))
+        val without = worker(b.store, b.queue) { chain(it) }.tracked()
+        assertFailsWith<IllegalStateException> { without.runner.submit("x", subject = ann) }
+        assertEquals(emptyList(), b.store.read("x"))
+    }
+
+    @Test
+    fun `erasing a subject stops a run in progress, which leaves nothing behind`() {
+        val b = newBackend()
+        val registry = b.conversations()
+        val gate = Gate()
+        val events = Events()
+        val w = worker(b.store, b.queue, events, conversations = registry) { s ->
+            chain(s, { calls.add(it); if (it.node == "B") gate.pass() })
+        }.tracked()
+        val ann = Subject.known("ann")
+        w.runner.submit("r", mapOf(VISITS to listOf("secret")), ann)
+        w.runner.poll()
+        gate.entered.await()
+
+        assertEquals(1, Cleanup(b.store as ErasableStore, registry, b.queue).erase(ann))
+        gate.open()
+        await("the worker to let go") { events.abandoned.isNotEmpty() }
+
+        assertEquals(emptyList(), b.store.read("r"))
+        assertEquals(null, w.runner.status("r"))
+        assertEquals(listOf("A", "B"), called("r"), "C never ran")
+        assertTrue(events.finished.isEmpty())
+        assertFailsWith<LogErasedException> { w.runner.submit("r", subject = ann) }
+        assertEquals(emptyList(), registry.of(ann))
+        assertEquals(null, w.runner.status("r"))
     }
 
     @Test
