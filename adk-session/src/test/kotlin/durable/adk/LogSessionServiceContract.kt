@@ -204,14 +204,21 @@ abstract class LogSessionServiceContract {
     }
 
     @Test
-    fun `behaves like the in-memory service through a conversation`() {
+    fun `behaves like the in-memory service when no events share a millisecond`() {
         fun transcript(service: BaseSessionService): List<Any> {
             val summarizer = RecordingSummarizer()
-            val model = ScriptedLlm()
+            // Events sharing a millisecond make the in-memory service drop some from
+            // context (see the next tests), so every event here gets its own.
+            val model = ScriptedLlm { tick(); "reply-$it" }
             create("parity", mapOf("app:a" to 1, "user:u" to 2, "plain" to 3), service)
             val runner = runner(service, model, slidingWindow(summarizer, interval = 2, overlap = 1))
-            (1..5).forEach { runner.say("parity", "turn $it", mapOf("count" to it)) }
+            (1..5).forEach {
+                tick()
+                runner.say("parity", "turn $it", mapOf("count" to it))
+            }
             val session = service.getSession(APP, USER, "parity", Optional.empty()).blockingGet()!!
+            val times = session.events().filter { !it.actions().compaction().isPresent }.map { it.timestamp() }
+            assertEquals(times.distinct(), times, "the comparison needs distinct timestamps")
             return listOf(
                 model.requests,
                 summarizer.prompts(),
@@ -224,6 +231,23 @@ abstract class LogSessionServiceContract {
 
         assertEquals(transcript(InMemorySessionService()), transcript(service))
     }
+
+    @Test
+    fun `the in-memory service drops an event sharing a millisecond with a summary's end`() {
+        // ADK 1.15.0. If this starts failing, the timestamp adjustment may no longer be needed.
+        val memory = InMemorySessionService()
+        val session = create(on = memory)
+        listOf(event("old", 1_000), event("last-summarised", 2_000), event("same-ms", 2_000))
+            .forEach { memory.appendEvent(session, it).blockingGet() }
+        val model = ScriptedLlm()
+
+        runner(memory, model, tailRetention(summarizer, threshold = 0, retain = 2)).say("s", "new")
+
+        assertEquals(listOf("SUMMARY-1", "new"), model.requests.single())
+    }
+
+    /** Lets the millisecond clock move on. */
+    private fun tick() = Thread.sleep(3)
 
     @Test
     fun `sessions are listed for their user only, whatever their ids`() {
