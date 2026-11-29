@@ -1,10 +1,12 @@
-# Tracing LangGraph4j graphs: user guide
+# durable-graph user guide
+
+durable-graph adds three things to LangGraph4j graphs: a [trace](#quickstart), [durable resume](#durable-resume) from Postgres, and an [ADK conversation store](#conversation-context-with-adk). Each can be adopted without the next.
 
 The tracer records, for every node that runs, which earlier steps led to it. When a run fails, you can see the path to the failure. It works with graphs you already have, without changing their nodes or edges.
 
 **Status:** a prototype. Nothing is published, and APIs may change. Tested with LangGraph4j 1.9.10 on JDK 17.
 
-This project does not run your graph: LangGraph4j does. It does not yet provide durable resume either (see [Resuming runs](#resuming-runs)).
+This project does not run your graph: LangGraph4j does. Nothing here yet decides which worker resumes a run (see [Running more than one process](#running-more-than-one-process)).
 
 ## Add it to your build
 
@@ -14,6 +16,9 @@ Nothing is published to a repository, so include a checkout of this project in y
 includeBuild("../durable-graph") {
     dependencySubstitution {
         substitute(module("durable:trace-langgraph4j")).using(project(":trace-langgraph4j"))
+        substitute(module("durable:store-postgres")).using(project(":store-postgres"))
+        substitute(module("durable:checkpoint-saver")).using(project(":checkpoint-saver"))
+        substitute(module("durable:adk-session")).using(project(":adk-session"))
     }
 }
 ```
@@ -23,10 +28,16 @@ In your `build.gradle.kts`:
 ```kotlin
 dependencies {
     implementation("durable:trace-langgraph4j")
+    // Durable resume. Bring your own Postgres driver.
+    implementation("durable:checkpoint-saver")
+    implementation("durable:store-postgres")
+    implementation("org.postgresql:postgresql:42.7.15")
+    // Conversation context.
+    implementation("durable:adk-session")
 }
 ```
 
-The module brings LangGraph4j with it. Use a Kotlin version at least as new as the one in this project's `build.gradle.kts`.
+Take only the modules you need. Each brings the library it extends. Use a Kotlin version at least as new as the one in this project's `build.gradle.kts`.
 
 ## Quickstart
 
@@ -147,7 +158,7 @@ Rules:
 | Compiled: `addNode("sub", stateGraph.compile())` | Rejected |
 | Nested inside another subgraph | Rejected |
 
-Pass the `StateGraph` itself to trace a subgraph. This is also the setup that [resumes reliably](#resuming-runs). The parent's schema must contain the trace channel.
+Pass the `StateGraph` itself to trace a subgraph. This is also the setup that [resumes reliably](#compiled-subgraphs). The parent's schema must contain the trace channel.
 
 ## Trace size
 
@@ -184,23 +195,112 @@ graph.addNode("send", tracedWithKey<AgentState>("send", edges) { state, key -> e
 - With the default serialiser, everything in graph state must be `Serializable`.
 - `addTracing()` replaces the graph's nodes through `StateGraph.reduce`, which is not designed for that. Test again before upgrading LangGraph4j.
 
-## Resuming runs
+## Durable resume
 
-Resume is LangGraph4j's, using whichever checkpoint saver you configure. `MemorySaver` does not survive a restart. A saver over this project's event log exists only as experimental code under `spikes/` and is not for use.
+`EventLogCheckpointSaver` is a LangGraph4j checkpoint saver that keeps everything in an append-only log in Postgres. A new process can resume a run from the log alone.
 
-Behaviour of LangGraph4j 1.9.10 to design for:
+```kotlin
+val store = PostgresHistoryStore(dataSource).apply { migrate() }
+val serializer = ObjectStreamStateSerializer { data -> AgentState(data) }
+val saver = EventLogCheckpointSaver(store, serializer)
 
-- **Parallel groups rerun whole.** If a run stops while one branch is working, every branch in the group runs again, including finished ones.
-- **Nodes can repeat.** Use the idempotency key for anything with side effects.
-- **Compiled subgraphs can block or corrupt resume:**
+val graph = StateGraph<AgentState>(mapOf(TRACE_KEY to traceChannel()), serializer)
+graph.addNode("fetch", saver.reusing { state, config ->
+    CompletableFuture.completedFuture(emptyMap())
+})
+graph.addEdge(START, "fetch").addEdge("fetch", END)
+graph.addTracing()
 
-| Compiled subgraph | Resume |
+val app = graph.compile(CompileConfig.builder().checkpointSaver(saver).build())
+val config = RunnableConfig.builder().threadId("order-42").build()
+app.invoke(GraphInput.args(emptyMap()), config)
+// After a failure or restart, with the same thread id:
+// app.invoke(GraphInput.resume(), config)
+```
+
+- **The thread id is the run id.** Give each run its own.
+- **Use one serializer** for the graph and the saver.
+- `migrate()` is safe to call at every start.
+- Nothing is ever updated or deleted. A finished run's history stays in the database.
+- Pass the store a pooled `DataSource`: it opens a connection for each operation.
+
+### Skipping work that already finished
+
+When one parallel branch fails, LangGraph4j reruns the whole group. Wrap a costly node in `saver.reusing(...)` and its recorded result is used again, without calling the node.
+
+- It needs `addTracing()` and a thread id.
+- Results count only until the next checkpoint. If the state changes, the node runs again.
+- Updates that remove or reset state, or stream, are not recorded.
+- A node can still run twice if the process stops between its work and the record. Send side effects the [idempotency key](#side-effects-the-idempotency-key).
+
+### Compiled subgraphs
+
+A flattened subgraph needs nothing. For a compiled one, give the parent and the subgraph the **same saver instance**, and list the subgraph by node id with its first node:
+
+```kotlin
+val saver = EventLogCheckpointSaver(store, serializer, mapOf("review" to SubgraphStart(entry = "check")))
+```
+
+| Compiled subgraph | With this saver |
 | --- | --- |
-| No checkpoint saver | Fails if the run stopped before or inside it |
-| Saver, releasing checkpoints (default) | Fails if the run stopped just before it started, or after it finished and before the parent saved |
-| Saver, `releaseThread(false)` | In a loop, can skip the subgraph and roll state back, with no error |
+| Listed, with the saver | Resumes wherever the run stopped. It may run again from its first node |
+| Not listed | Resume can fail, or silently skip it in a loop |
+| No checkpoint saver | Cannot resume if stopped before or inside it |
+| Run as a parallel branch, or first node chosen by a condition | Not supported |
 
-Prefer flattened subgraphs.
+Defaults for state that only the subgraph declares go in `SubgraphStart(defaults = ...)`. `addTracing()` rejects compiled subgraphs, so prefer flattened ones.
+
+### Running more than one process
+
+The saver reads a run once and then writes only where it left off. If another process has written, it throws `ConcurrencyException`, and keeps throwing until you call `saver.forget(runId)`.
+
+**This does not yet make it safe for two processes to work on one run.** Until the new one writes, the old one still can. Make sure only one process works on a run at a time. Nothing here finds stalled runs, leases them, or runs timers.
+
+### Behaviour of LangGraph4j to design for
+
+- If a run stops while one parallel branch is working, every branch runs again unless wrapped in `reusing`.
+- Nodes can repeat. Use the idempotency key for side effects.
+- It does not pause after the last node of a subgraph, even if asked to.
+- With a saver other than this one, compiled subgraphs can fail to resume or be skipped.
+
+### Cost
+
+Each checkpoint stores the whole state, and resuming reads every past checkpoint of the run. Log size and resume time grow with state size times number of steps: see the [measurements](../checkpoint-saver/README.md). Keep large data outside the state.
+
+## Conversation context with ADK
+
+`LogSessionService` is an ADK session service over the same store, so ADK's context compaction works from the log. Summaries are stored like any event and are not made again after a restart. The events they cover stay in the log.
+
+```kotlin
+val sessions = LogSessionService(store)
+sessions.createSession("shop", "user-1", ConcurrentHashMap<String, Any>(), "chat-1").blockingGet()
+
+val chatBot = App.builder().name("shop").rootAgent(agent)
+    .eventsCompactionConfig(EventsCompactionConfig.builder().compactionInterval(5).overlapSize(1).build())
+    .build()
+val runner = Runner.builder().app(chatBot).sessionService(sessions).build()
+```
+
+Inside a graph node, use `runOnce` so that a rerun does not ask the model again:
+
+```kotlin
+graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
+    val events = runner.runOnce(
+        sessions, "user-1", "chat-1", config.idempotencyKey().orElseThrow(),
+        Content.fromParts(Part.fromText("Where is my order?")),
+    ).blockingGet()
+    CompletableFuture.completedFuture(emptyMap())
+})
+```
+
+- A turn that was answered is returned from the log. A turn that stopped before its answer runs again, and its first message stays in the conversation.
+- `runOnce` treats the first final response as the answer, so use it with a single agent.
+- One writer per session: appending to a session object that is out of date throws `ConcurrencyException`. Load the session again.
+- An event is stamped one millisecond later if it would not be later than the one before it. ADK can otherwise drop it from context.
+- `app:` and `user:` state is shared. It is saved just after the event that changed it, not atomically.
+- `deleteSession` is not supported: the log is append-only.
+- Every load reads the whole session log.
+- Tested with a scripted model only, not a real one.
 
 ## Troubleshooting
 
@@ -211,4 +311,6 @@ Prefer flattened subgraphs.
 | `Nested subgraph '…' cannot be traced` | Flatten it into one level |
 | `An idempotency key needs a thread id` | Set `RunnableConfig.threadId` |
 | A node is missing from the trace | It was added after `addTracing()`, or not wrapped |
-| `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph, if the graph has one (see above) |
+| `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph that is not [listed or has no saver](#compiled-subgraphs), or a run that never saved: start it with `GraphInput.args` |
+| `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)` |
+| `reusing() needs the idempotency key` | Call `addTracing()` and set a thread id |

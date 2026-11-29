@@ -6,8 +6,18 @@ LangGraph4j drives execution. This project plugs in around it:
 
 - **Trace.** Each node run records a step with the ids of its parents, so a failure shows the path that led to it.
 - **Event log.** Append-only per run, with optimistic concurrency on `(run_id, seq)`. It is the source of truth.
-- **Checkpoint saver (planned).** Rebuilds LangGraph4j checkpoints from the log.
-- **Context (planned).** Events carry a `conversational` flag so an ADK `BaseSessionService` adapter can expose only model-relevant events.
+- **Durable resume.** A checkpoint saver rebuilds LangGraph4j checkpoints from the log, in memory or Postgres, and can skip finished parallel branches.
+- **Context.** An ADK session service over the same log, so ADK compaction works from it.
+
+| Module | What it is |
+| --- | --- |
+| core (root) | Event log interface, in-memory store, trace steps. No dependencies |
+| `trace-langgraph4j` | Tracing for existing graphs |
+| `store-postgres` | The event log in Postgres, with migrations |
+| `checkpoint-saver` | LangGraph4j checkpoint saver over the log |
+| `adk-session` | ADK session service over the log |
+| `testkit` | Contract tests for stores, and a throwaway Postgres |
+| `spikes/` | Experiments that informed the modules; not for use |
 
 ## Tracing a graph
 
@@ -26,7 +36,7 @@ The [user guide](docs/user-guide.md) covers setup, reading traces, idempotency k
 
 ## Build
 
-Requires JDK 17.
+Requires JDK 17. Tests download Postgres binaries and run their own server; no Docker or installed database is needed.
 
 ```sh
 ./gradlew build
@@ -34,6 +44,7 @@ Requires JDK 17.
 
 ## Status
 
-- `PostgresHistoryStore` is written but untested against a real database.
-- `trace-langgraph4j` is tested against LangGraph4j 1.9.10. It is not published. Every node must be traced for parents to be right.
-- A checkpoint saver over the event log and an ADK session service exist only as experiments under `spikes/`. There is no runner yet.
+- Nothing is published.
+- Tested with LangGraph4j 1.9.10, ADK 1.15.0 and Postgres 17. The ADK tests use a scripted model.
+- There is no runner: nothing yet leases runs to workers, so run one process per run.
+- Every node must be traced for parents to be right.

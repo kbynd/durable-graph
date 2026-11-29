@@ -1,5 +1,7 @@
 package durable
 
+import java.util.concurrent.ThreadLocalRandom
+
 /** Another writer appended first, or the caller's view of the log was stale. Reload and retry. */
 class ConcurrencyException(message: String) : RuntimeException(message)
 
@@ -14,6 +16,7 @@ interface HistoryStore {
     /**
      * Appends [events] at [expectedNextSeq], atomically and in order.
      * Throws [ConcurrencyException] if the log has moved on. Returns the new next seq.
+     * Run ids, node names and payloads must pass [requireStorable].
      */
     fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long
 
@@ -22,4 +25,54 @@ interface HistoryStore {
 
     /** The newest event of [kind], or null. Used to find the latest checkpoint or snapshot. */
     fun latest(runId: String, kind: Kind): WorkflowEvent?
+}
+
+/** A store that can say which runs it holds. */
+interface RunCatalog {
+    /** Ids of runs with at least one event whose id starts with [prefix], sorted by code point. */
+    fun runIds(prefix: String): List<String>
+}
+
+/**
+ * Appends at wherever the log has got to, trying again if another writer gets
+ * there first. Only for events that are correct whatever came before them: a
+ * writer that decides what to write from what it read must use [HistoryStore.append].
+ */
+fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts: Int = 20): Long {
+    var last: ConcurrencyException? = null
+    repeat(attempts) { attempt ->
+        try {
+            return append(runId, nextSeq(runId), events)
+        } catch (e: ConcurrencyException) {
+            last = e
+            // Random, growing pause so that writers stop colliding.
+            Thread.sleep(ThreadLocalRandom.current().nextLong(1 + minOf(attempt, 20).toLong()))
+        }
+    }
+    throw ConcurrencyException("run $runId: no append succeeded in $attempts attempts (${last?.message})")
+}
+
+/**
+ * Refuses text that databases cannot hold unchanged: the NUL character and
+ * unpaired surrogates. Every store applies it, so code tested against one store
+ * behaves the same on another.
+ */
+fun requireStorable(runId: String, events: List<NewEvent>) {
+    fun check(text: String?, what: String) {
+        if (text == null) return
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            val paired = c.isHighSurrogate() && i + 1 < text.length && text[i + 1].isLowSurrogate()
+            require(c != '\u0000' && (!c.isSurrogate() || paired)) {
+                "$what contains a NUL character or an unpaired surrogate at index $i"
+            }
+            i += if (paired) 2 else 1
+        }
+    }
+    check(runId, "run id")
+    events.forEach {
+        check(it.node, "node name")
+        check(it.payload, "payload")
+    }
 }
