@@ -35,6 +35,12 @@ class PostgresHistoryStoreTest {
 
     private fun versions() = query("SELECT version FROM durable_migrations ORDER BY version") { it.getInt(1) }
 
+    /** The store writes only to a migrated database, so old data goes in directly. */
+    private fun writeAsAnOlderLibraryDid() = execute(
+        "INSERT INTO workflow_events (run_id, seq, kind, payload, schema_version, ts_millis) " +
+            "VALUES ('old', 0, 'SIGNAL', 'kept', 1, 1)",
+    )
+
     @Test
     fun `migrating an empty database applies every version once`() {
         repeat(2) { store.migrate() }
@@ -57,7 +63,7 @@ class PostgresHistoryStoreTest {
     @Test
     fun `a version 1 database is upgraded and its events still read`() {
         PostgresSchema.migrate(ds, upTo = 1)
-        store.append("old", 0, listOf(NewEvent(Kind.SIGNAL, payload = "kept")))
+        writeAsAnOlderLibraryDid()
 
         store.migrate()
 
@@ -68,7 +74,7 @@ class PostgresHistoryStoreTest {
     @Test
     fun `a table made before migrations were recorded is adopted`() {
         PostgresSchema.migrate(ds, upTo = 1)
-        store.append("old", 0, listOf(NewEvent(Kind.SIGNAL, payload = "kept")))
+        writeAsAnOlderLibraryDid()
         execute("DROP TABLE durable_migrations")
 
         store.migrate()

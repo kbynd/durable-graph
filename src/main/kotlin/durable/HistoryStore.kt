@@ -3,7 +3,7 @@ package durable
 import java.util.concurrent.ThreadLocalRandom
 
 /** Another writer appended first, or the caller's view of the log was stale. Reload and retry. */
-class ConcurrencyException(message: String) : RuntimeException(message)
+open class ConcurrencyException(message: String) : RuntimeException(message)
 
 /**
  * Append-only log per run. Deliberately small so any backend (Postgres,
@@ -52,6 +52,8 @@ fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts:
     repeat(attempts) { attempt ->
         try {
             return append(runId, nextSeq(runId), events)
+        } catch (e: LogErasedException) {
+            throw e
         } catch (e: ConcurrencyException) {
             last = e
             // Random, growing pause so that writers stop colliding.

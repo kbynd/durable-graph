@@ -78,6 +78,9 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
     @Synchronized
     override fun get(runId: String): RunInfo? = runs[runId]?.info
 
+    @Synchronized
+    override fun remove(runId: String): Boolean = runs.remove(runId) != null
+
     private companion object {
         val CLAIMABLE = setOf(RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING)
         val WAKEABLE = setOf(RunStatus.WAITING, RunStatus.SLEEPING, RunStatus.FAILED)

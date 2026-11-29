@@ -5,8 +5,27 @@ import java.util.concurrent.ConcurrentHashMap
 /** For tests and single-process use. Same contract as any durable store. */
 class InMemoryHistoryStore(
     private val clock: () -> Long = System::currentTimeMillis,
-) : HistoryStore, RunCatalog, HeadReading {
+) : ErasableStore, RunCatalog, HeadReading {
     private val logs = ConcurrentHashMap<String, MutableList<WorkflowEvent>>()
+    /** Marks of the logs erased for ever. Guarded, with each family's logs, by its [lock]. */
+    private val erased = ConcurrentHashMap.newKeySet<String>()
+    private val locks = Array(64) { Any() }
+
+    private fun lock(logId: String) = locks[Math.floorMod(logFamily(logId).hashCode(), locks.size)]
+
+    override fun erase(logId: String, forever: Boolean, ifNextSeq: Long?): Boolean = synchronized(lock(logId)) {
+        if (ifNextSeq != null && nextSeq(logId) != ifNextSeq) return false
+        if (forever) erased.add(erasureMark(logId))
+        val prefix = subgraphPrefix(logId)
+        logs.keys.filter { it == logId || prefix != null && it.startsWith(prefix) }.forEach { id ->
+            val l = log(id)
+            synchronized(l) { l.clear() }
+        }
+        true
+    }
+
+    private fun isErased(logId: String) =
+        erasureMark(logId) in erased || erasureMark(logFamily(logId)) in erased
 
     private fun log(runId: String) = logs.computeIfAbsent(runId) { mutableListOf() }
 
@@ -31,7 +50,8 @@ class InMemoryHistoryStore(
     override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
         requireStorable(runId, events)
         val l = log(runId)
-        synchronized(l) {
+        synchronized(lock(runId)) { synchronized(l) {
+            if (isErased(runId)) throw LogErasedException(runId)
             if (l.size.toLong() != expectedNextSeq) {
                 throw ConcurrencyException("run $runId: expected seq $expectedNextSeq but log is at ${l.size}")
             }
@@ -50,7 +70,7 @@ class InMemoryHistoryStore(
                 )
             }
             return l.size.toLong()
-        }
+        } }
     }
 
     override fun read(runId: String, fromSeq: Long, limit: Int): List<WorkflowEvent> {

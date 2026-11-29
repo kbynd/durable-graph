@@ -11,6 +11,9 @@ import com.google.adk.sessions.Session
 import com.google.adk.sessions.SessionException
 import com.google.adk.sessions.State
 import durable.ConcurrencyException
+import durable.ConversationRegistry
+import durable.LogErasedException
+import durable.Subject
 import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
@@ -20,6 +23,7 @@ import durable.appendRetrying
 import io.reactivex.rxjava3.core.Completable
 import io.reactivex.rxjava3.core.Maybe
 import io.reactivex.rxjava3.core.Single
+import java.time.Clock
 import java.time.Instant
 import java.util.Optional
 import java.util.UUID
@@ -43,10 +47,20 @@ import java.util.concurrent.ConcurrentMap
  *   a millisecond with the end of a summary.
  * - A change to shared `app:` or `user:` state is saved just after the event
  *   that made it, not atomically with it. Concurrent changes: the last one wins.
- * - [deleteSession] is not supported, because the log is append-only.
+ * - [deleteSession] is not supported: erase conversations with [durable.Cleanup].
  * - [listSessions] needs a store that is also a [RunCatalog].
+ *
+ * **Whose data.** With a conversation registry in [conversations], each session,
+ * and each user's shared state, is recorded as belonging to [subjectOf] its user:
+ * a known subject with the user id, unless you say otherwise. An application's
+ * shared state belongs to nobody and is never erased: keep personal data out of it.
  */
-class LogSessionService(private val store: HistoryStore) : BaseSessionService {
+class LogSessionService(
+    private val store: HistoryStore,
+    private val conversations: ConversationRegistry? = null,
+    private val clock: Clock = Clock.systemUTC(),
+    private val subjectOf: (appName: String, userId: String) -> Subject = { _, userId -> Subject.known(userId) },
+) : BaseSessionService {
     private val json = ObjectMapper()
 
     @Deprecated("Deprecated in ADK, but still the abstract method")
@@ -60,9 +74,20 @@ class LogSessionService(private val store: HistoryStore) : BaseSessionService {
         val (shared, own) = state.orEmpty().filterKeys { !it.startsWith(State.TEMP_PREFIX) }
             .entries.partition { sharedScope(it.key) != null }
         val created = NewEvent(Kind.SESSION_CREATED, payload = encodeState(own.associate { it.key to it.value }))
+        val log = sessionLog(appName, userId, id)
+        // Before anything is written, so that no data is left without an owner.
+        conversations?.let { registry ->
+            val subject = subjectOf(appName, userId)
+            if (registry.register(log, subject, clock.instant()).subject != subject) {
+                throw SessionException("Session $id already belongs to another subject")
+            }
+        }
         try {
             // Appending at position 0 refuses a session that already exists.
-            store.append(sessionLog(appName, userId, id), 0, listOf(created))
+            store.append(log, 0, listOf(created))
+        } catch (e: LogErasedException) {
+            conversations?.remove(log)
+            throw SessionException("Session $id was erased: use another id")
         } catch (e: ConcurrencyException) {
             throw SessionException("Session $id already exists")
         }
@@ -142,7 +167,7 @@ class LogSessionService(private val store: HistoryStore) : BaseSessionService {
     }
 
     override fun deleteSession(appName: String, userId: String, sessionId: String): Completable =
-        Completable.error(UnsupportedOperationException("The event log is append-only"))
+        Completable.error(UnsupportedOperationException("The event log is append-only: erase with durable.Cleanup"))
 
     /** The newest event ADK knows about, read without loading the whole log where possible. */
     private fun newestEvent(log: String): WorkflowEvent? {
@@ -173,7 +198,13 @@ class LogSessionService(private val store: HistoryStore) : BaseSessionService {
     private fun saveSharedState(appName: String, userId: String, delta: Map<String, Any>) {
         delta.entries.groupBy { sharedScope(it.key)!! }.forEach { (scope, entries) ->
             val change = NewEvent(Kind.SHARED_STATE, payload = encodeState(entries.associate { it.key to it.value }))
-            store.appendRetrying(sharedLog(scope, appName, userId), listOf(change))
+            val log = sharedLog(scope, appName, userId)
+            if (scope == State.USER_PREFIX) {
+                conversations?.let {
+                    it.register(log, subjectOf(appName, userId), clock.instant(), shared = true)
+                }
+            }
+            store.appendRetrying(log, listOf(change))
         }
     }
 

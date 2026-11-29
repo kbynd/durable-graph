@@ -4,6 +4,7 @@ import durable.ConcurrencyException
 import durable.HeadReading
 import durable.HistoryStore
 import durable.Kind
+import durable.LogErasedException
 import durable.NewEvent
 import durable.WorkflowEvent
 import durable.trace.langgraph4j.idempotencyKey
@@ -145,6 +146,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         try {
             store.append(runId, 0, listOf(event))
             return true
+        } catch (e: LogErasedException) {
+            throw e
         } catch (e: ConcurrencyException) {
             check(store.read(runId, 0, 1).single().kind == Kind.RUN_SUBMITTED) {
                 "run $runId already has a log that was not started by submitting it"
