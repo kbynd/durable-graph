@@ -4,6 +4,7 @@ include("trace-langgraph4j")
 include("testkit")
 include("store-postgres")
 include("checkpoint-saver")
+include("runner")
 include("adk-session")
 // Opt-in tests against a real model: see model-tests/README.md.
 include("model-tests")

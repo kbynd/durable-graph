@@ -1,12 +1,12 @@
 # durable-graph user guide
 
-durable-graph adds three things to LangGraph4j graphs: a [trace](#quickstart), [durable resume](#durable-resume) from Postgres, and an [ADK conversation store](#conversation-context-with-adk). Each can be adopted without the next.
+durable-graph adds four things to LangGraph4j graphs: a [trace](#quickstart), [durable resume](#durable-resume) from Postgres, a [runner](#running-with-several-workers) that shares runs between workers, and an [ADK conversation store](#conversation-context-with-adk). The trace stands alone; the runner needs durable resume.
 
 The tracer records, for every node that runs, which earlier steps led to it. When a run fails, you can see the path to the failure. It works with graphs you already have, without changing their nodes or edges.
 
 **Status:** a prototype. Nothing is published, and APIs may change. Tested with LangGraph4j 1.9.10 on JDK 17.
 
-This project does not run your graph: LangGraph4j does. Nothing here yet decides which worker resumes a run (see [Running more than one process](#running-more-than-one-process)).
+This project does not execute your graph: LangGraph4j does. The runner only decides which worker resumes which run.
 
 ## Add it to your build
 
@@ -18,6 +18,7 @@ includeBuild("../durable-graph") {
         substitute(module("durable:trace-langgraph4j")).using(project(":trace-langgraph4j"))
         substitute(module("durable:store-postgres")).using(project(":store-postgres"))
         substitute(module("durable:checkpoint-saver")).using(project(":checkpoint-saver"))
+        substitute(module("durable:runner")).using(project(":runner"))
         substitute(module("durable:adk-session")).using(project(":adk-session"))
     }
 }
@@ -32,6 +33,8 @@ dependencies {
     implementation("durable:checkpoint-saver")
     implementation("durable:store-postgres")
     implementation("org.postgresql:postgresql:42.7.15")
+    // Several workers.
+    implementation("durable:runner")
     // Conversation context.
     implementation("durable:adk-session")
 }
@@ -250,11 +253,11 @@ val saver = EventLogCheckpointSaver(store, serializer, mapOf("review" to Subgrap
 
 Defaults for state that only the subgraph declares go in `SubgraphStart(defaults = ...)`. `addTracing()` rejects compiled subgraphs, so prefer flattened ones.
 
-### Running more than one process
+### Writing from more than one process
 
 The saver reads a run once and then writes only where it left off. If another process has written, it throws `ConcurrencyException`, and keeps throwing until you call `saver.forget(runId)`.
 
-**This does not yet make it safe for two processes to work on one run.** Until the new one writes, the old one still can. Make sure only one process works on a run at a time. Nothing here finds stalled runs, leases them, or runs timers.
+On its own this does not make two processes safe on one run: until the new one writes, the old one still can. Use the [runner](#running-with-several-workers), or make sure only one process works on a run at a time.
 
 ### Behaviour of LangGraph4j to design for
 
@@ -266,6 +269,73 @@ The saver reads a run once and then writes only where it left off. If another pr
 ### Cost
 
 Each checkpoint stores the whole state, so the log grows with state size times number of steps. A resume reads only the newest state, plus a few hundred bytes for each earlier event, so its time grows slowly with the number of steps. Reading a run's history reads every state. See the [measurements](../checkpoint-saver/README.md). Keep large data outside the state.
+
+## Running with several workers
+
+A `Runner` claims the runs that need a worker, resumes each from its checkpoint, and keeps a lease on it while the graph runs. Start as many as you like, in any number of processes, on the same database.
+
+```kotlin
+val store = PostgresHistoryStore(dataSource).apply { migrate() }
+val queue = PostgresRunQueue(dataSource)
+val saver = EventLogCheckpointSaver(store, serializer)
+val app = graph.compile(CompileConfig.builder().checkpointSaver(saver).build())
+
+val runner = Runner(app, saver, store, queue)
+runner.start()
+
+runner.submit("order-42", mapOf("orderId" to 42))   // from any process
+runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITING, DONE or FAILED
+```
+
+- **One saver per runner**, and the graph compiled with it. Every runner on a queue must run the same graph.
+- **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
+- **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
+
+### Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `concurrency` | 4 | Runs executed at once |
+| `lease` | 30 seconds | How long a silent worker keeps a run. Heartbeats are sent every third of it |
+| `pollEvery` | 500 ms | How often to look for work |
+| `maxAttempts` | 5 | Claims without finishing before a run is failed |
+| `listener` | none | Told when a run finishes or is abandoned, or polling fails. Set it to log errors |
+| `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor |
+
+### When a worker is lost
+
+If a worker dies or stalls for longer than its lease, another claims the run and first writes a **claim event** to its log. From then on the old worker's writes are rejected.
+
+- The node that was running **runs again**, and a stalled worker may still be running it too. Both use the same [idempotency key](#side-effects-the-idempotency-key), so send it with every side effect.
+- Only writes to the run's log and its subgraphs' logs are rejected. What a node writes elsewhere is up to the node.
+- Give the connection pool room for the workers and the heartbeat. A heartbeat that cannot get a connection loses the lease.
+
+### Failures
+
+| What happened | What the runner does |
+| --- | --- |
+| A node threw | Marks the run `FAILED`, with the cause in `status(runId)?.error`. `wake(runId)` retries from the last checkpoint |
+| An `SQLException` or `ConcurrencyException`, from a node too | Leaves the run to be claimed again when the lease expires |
+| `maxAttempts` claims without finishing | Marks the run `FAILED` |
+
+There is no retry delay or schedule. For retries of one node, use LangGraph4j's retry policy.
+
+### Pauses and approvals
+
+A run that LangGraph4j interrupts is left `WAITING`. Wake it, optionally with a state update:
+
+```kotlin
+runner.wake("order-42", mapOf("approved" to true))
+```
+
+- `wake` returns false if the run is not waiting or failed, including when someone else woke it first.
+- The update is recorded in the log, so a crash after waking does not lose it.
+- LangGraph4j skips an `interruptBefore` or `interruptAfter` pause when it resumes. The runner checks for them, so **a crash cannot skip an approval**.
+- It does not check pauses set on a **compiled** subgraph. Flatten the subgraph if it needs approval.
+
+### Not built yet
+
+Timers, scheduled retries, cancelling a run, refusing to resume against a changed graph, and removing finished runs from the queue. Deploy graph changes only when no run is part way through, or keep them compatible.
 
 ## Conversation context with ADK
 
@@ -312,5 +382,7 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 | `An idempotency key needs a thread id` | Set `RunnableConfig.threadId` |
 | A node is missing from the trace | It was added after `addTracing()`, or not wrapped |
 | `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph that is not [listed or has no saver](#compiled-subgraphs), or a run that never saved: start it with `GraphInput.args` |
-| `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)` |
+| `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)`. A runner handles this itself |
+| `the graph must be compiled with this runner's saver` | Pass the runner the same saver instance as `CompileConfig` |
+| A run stays `RUNNABLE` | No runner is started on this queue |
 | `reusing() needs the idempotency key` | Call `addTracing()` and set a thread id |

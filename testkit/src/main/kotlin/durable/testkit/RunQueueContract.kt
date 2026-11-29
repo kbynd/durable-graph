@@ -1,0 +1,183 @@
+package durable.testkit
+
+import durable.RunQueue
+import durable.RunStatus
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+private const val LONG = 60_000L
+
+/** What every [RunQueue] must do. */
+abstract class RunQueueContract {
+    protected abstract fun newQueue(): RunQueue
+
+    private fun RunQueue.claimOne(owner: String = "w", lease: Long = LONG) = claim(owner, lease, 1).single()
+
+    /** A claim whose lease has already run out. */
+    private fun RunQueue.claimAndExpire(owner: String = "w") = claimOne(owner, 1).also { Thread.sleep(30) }
+
+    @Test
+    fun `a run is submitted once`() {
+        val q = newQueue()
+        assertNull(q.get("r"))
+        assertTrue(q.submit("r"))
+        assertFalse(q.submit("r"))
+        val info = q.get("r")!!
+        assertEquals(RunStatus.RUNNABLE, info.status)
+        assertEquals(0L to 0, info.epoch to info.attempts)
+    }
+
+    @Test
+    fun `a claimed run is not claimed again while its lease holds`() {
+        val q = newQueue()
+        q.submit("r")
+        val lease = q.claimOne("a")
+        assertEquals(listOf("r", "a", 1L, 1), listOf(lease.runId, lease.owner, lease.epoch, lease.attempt))
+        assertEquals(emptyList(), q.claim("b", LONG, 10))
+        assertEquals(RunStatus.RUNNING to "a", q.get("r")!!.let { it.status to it.owner })
+    }
+
+    @Test
+    fun `claims take the longest due first, up to the limit, leaving excluded runs`() {
+        val q = newQueue()
+        listOf("c", "a", "b", "d").forEach { q.submit(it); Thread.sleep(5) }
+        assertEquals(setOf("c", "b"), q.claim("w", LONG, 2, setOf("a")).map { it.runId }.toSet())
+        assertEquals(listOf("a"), q.claim("w", LONG, 1).map { it.runId })
+        assertEquals(listOf("d"), q.claim("w", LONG, 5).map { it.runId })
+    }
+
+    @Test
+    fun `an expired lease passes to the next claimer and the old one stops working`() {
+        val q = newQueue()
+        q.submit("r")
+        val old = q.claimAndExpire("a")
+        val new = q.claimOne("b")
+        assertEquals(2L to 2, new.epoch to new.attempt)
+        assertFalse(q.heartbeat(old, LONG))
+        assertFalse(q.finish(old, RunStatus.DONE))
+        assertEquals(RunStatus.RUNNING to "b", q.get("r")!!.let { it.status to it.owner })
+        assertTrue(q.heartbeat(new, LONG))
+        assertTrue(q.finish(new, RunStatus.DONE))
+    }
+
+    @Test
+    fun `an earlier lease stops working even if the same owner claimed again`() {
+        val q = newQueue()
+        q.submit("r")
+        val old = q.claimAndExpire("a")
+        val new = q.claimOne("a")
+        assertFalse(q.heartbeat(old, LONG))
+        assertFalse(q.finish(old, RunStatus.DONE))
+        assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+        assertTrue(q.finish(new, RunStatus.DONE))
+    }
+
+    @Test
+    fun `an expired run is not claimed by someone who excludes it`() {
+        val q = newQueue()
+        q.submit("r")
+        q.claimAndExpire()
+        assertEquals(emptyList(), q.claim("w", LONG, 1, setOf("r")))
+    }
+
+    @Test
+    fun `a heartbeat keeps a run`() {
+        val q = newQueue()
+        q.submit("r")
+        val lease = q.claimOne("a", 300)
+        repeat(4) {
+            Thread.sleep(100)
+            assertTrue(q.heartbeat(lease, 300))
+        }
+        assertEquals(emptyList(), q.claim("b", LONG, 1))
+    }
+
+    @Test
+    fun `an expired lease that nobody took can be extended`() {
+        val q = newQueue()
+        q.submit("r")
+        val lease = q.claimAndExpire()
+        assertTrue(q.heartbeat(lease, LONG))
+        assertEquals(emptyList(), q.claim("b", LONG, 1))
+    }
+
+    @Test
+    fun `a finished run is claimed only if left runnable`() {
+        val q = newQueue()
+        for (status in listOf(RunStatus.WAITING, RunStatus.DONE, RunStatus.FAILED, RunStatus.RUNNABLE)) {
+            q.submit(status.name)
+            val lease = q.claim("w", LONG, 1).single()
+            assertTrue(q.finish(lease, status, if (status == RunStatus.FAILED) "boom 'quoted' é" else null))
+            val info = q.get(status.name)!!
+            assertEquals(status, info.status)
+            assertNull(info.owner)
+            assertEquals(0, info.attempts)
+            assertEquals(if (status == RunStatus.FAILED) "boom 'quoted' é" else null, info.error)
+            assertFalse(q.heartbeat(lease, LONG))
+            assertFalse(q.finish(lease, RunStatus.DONE))
+        }
+        assertEquals(listOf(RunStatus.RUNNABLE.name), q.claim("w", LONG, 10).map { it.runId })
+    }
+
+    @Test
+    fun `waking makes a waiting or failed run runnable, once`() {
+        val q = newQueue()
+        for (status in listOf(RunStatus.WAITING, RunStatus.FAILED)) {
+            q.submit(status.name)
+            q.finish(q.claimOne(), status, "e")
+            assertTrue(q.wake(status.name))
+            assertFalse(q.wake(status.name))
+            assertNull(q.get(status.name)!!.error)
+            val lease = q.claimOne()
+            assertEquals(2L to 1, lease.epoch to lease.attempt)
+            assertFalse(q.wake(status.name), "running")
+            q.finish(lease, RunStatus.DONE)
+            assertFalse(q.wake(status.name), "done")
+        }
+        assertFalse(q.wake("unknown"))
+    }
+
+    @Test
+    fun `bad input is refused`() {
+        val q = newQueue()
+        assertFailsWith<IllegalArgumentException> { q.submit("a\u0000b") }
+        q.submit("r")
+        val lease = q.claimOne()
+        assertFailsWith<IllegalArgumentException> { q.finish(lease, RunStatus.RUNNING) }
+        assertFailsWith<IllegalArgumentException> { q.finish(lease, RunStatus.FAILED, "a\u0000b") }
+        assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+    }
+
+    @Test
+    fun `concurrent claimers never get the same run, among many idle ones`() {
+        val q = newQueue()
+        // Mostly idle runs: waiting ones must never be handed out.
+        repeat(10_000) { q.submit("idle-$it") }
+        q.claim("setup", LONG, 10_000).forEach { q.finish(it, RunStatus.WAITING) }
+        val runnable = (0 until 300).map { "run-$it" }
+        runnable.forEach { q.submit(it) }
+
+        val claimed = ConcurrentLinkedQueue<String>()
+        val pool = Executors.newFixedThreadPool(16)
+        repeat(16) { w ->
+            pool.execute {
+                var empty = 0
+                // A claimer can come away empty while others hold the rows, so ask a few times.
+                while (empty < 3) {
+                    val got = q.claim("w$w", LONG, 7)
+                    if (got.isEmpty()) empty++ else claimed.addAll(got.map { it.runId })
+                }
+            }
+        }
+        pool.shutdown()
+        assertTrue(pool.awaitTermination(60, TimeUnit.SECONDS))
+        assertEquals(runnable.sorted(), claimed.sorted())
+    }
+}

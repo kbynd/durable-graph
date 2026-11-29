@@ -1,0 +1,464 @@
+package durable.runner
+
+import durable.HistoryStore
+import durable.Kind
+import durable.NewEvent
+import durable.RunCatalog
+import durable.RunQueue
+import durable.RunStatus
+import durable.saver.SubgraphStart
+import java.sql.SQLException
+import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+private val SHORT: Duration = Duration.ofMillis(300)
+
+abstract class RunnerContract {
+    protected abstract fun newBackend(): Backend
+
+    private val workers = mutableListOf<Worker>()
+
+    @AfterTest
+    fun stop() = workers.forEach { it.runner.close(Duration.ofSeconds(5)) }
+
+    private fun Worker.tracked() = also { workers.add(it) }
+
+    private val calls = ConcurrentLinkedQueue<Call>()
+
+    private fun called(runId: String) = calls.filter { it.runId == runId }.map { it.node }
+
+    /** Claims whatever is due and waits for [runId] to be left [status]. */
+    private fun Worker.drive(runId: String, status: RunStatus) = await("$runId to be $status") {
+        runner.poll()
+        runner.status(runId)?.status == status
+    }
+
+    @Test
+    fun `a submitted run is run to the end with its input`() {
+        val b = newBackend()
+        val events = Events()
+        val w = worker(b.store, b.queue, events) { chain(it, calls::add) }.tracked()
+
+        assertTrue(w.runner.submit("r", mapOf(VISITS to listOf("input"))))
+        assertEquals(RunStatus.RUNNABLE, w.runner.status("r")!!.status)
+        assertFalse(w.runner.submit("r", mapOf(VISITS to listOf("ignored"))))
+        w.drive("r", RunStatus.DONE)
+
+        assertEquals(listOf("A", "B", "C"), called("r"))
+        assertEquals(listOf("input", "A", "B", "C"), b.store.lastVisits("r"))
+        assertEquals(listOf(Kind.RUN_SUBMITTED, Kind.RUN_CLAIMED), b.store.kinds("r").take(2))
+        await("the listener") { events.finished.isNotEmpty() }
+        assertEquals(RunStatus.DONE, events.finished.single().second)
+        assertEquals(0, w.runner.poll())
+    }
+
+    @Test
+    fun `a submission cut short is finished by submitting again`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it, calls::add) }.tracked()
+        // Only the input was written before the process stopped.
+        assertTrue(w.saver.submit("r", mapOf(VISITS to listOf("first"))))
+        assertTrue(w.runner.submit("r", mapOf(VISITS to listOf("second"))))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("first", "A", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a run started without a runner cannot be submitted`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it) }.tracked()
+        b.store.append("r", 0, listOf(NewEvent(Kind.SIGNAL)))
+        assertFailsWith<IllegalStateException> { w.runner.submit("r") }
+    }
+
+    @Test
+    fun `a graph with another saver is refused`() {
+        val b = newBackend()
+        val one = worker(b.store, b.queue) { chain(it) }.tracked()
+        val two = worker(b.store, b.queue) { chain(it) }.tracked()
+        assertFailsWith<IllegalArgumentException> { Runner(one.app, two.saver, b.store, b.queue) }
+    }
+
+    @Test
+    fun `many runs on 1, 4 and 16 runners run each node once`() {
+        for (count in listOf(1, 4, 16)) {
+            val b = newBackend()
+            val runs = (0 until 60).map { "r$count-$it" }
+            val pool = (1..count).map { worker(b.store, b.queue) { s -> chain(s, calls::add) }.tracked() }
+            runs.forEach { pool.first().runner.submit(it) }
+            pool.forEach { it.runner.start() }
+            await("all runs with $count runners", 90) { runs.all { b.queue.status(it) == RunStatus.DONE } }
+            runs.forEach {
+                assertEquals(listOf("A", "B", "C"), called(it), it)
+                assertEquals(listOf("A", "B", "C"), b.store.lastVisits(it), it)
+                assertEquals(1, b.store.kinds(it).count { kind -> kind == Kind.RUN_CLAIMED }, it)
+            }
+            pool.forEach { it.runner.close(Duration.ofSeconds(5)) }
+        }
+    }
+
+    @Test
+    fun `a failing node fails the run, and waking it retries from there`() {
+        val b = newBackend()
+        val events = Events()
+        val broken = AtomicBoolean(true)
+        val w = worker(b.store, b.queue, events) { s ->
+            chain(s, { calls.add(it); if (it.node == "B" && broken.get()) error("B is broken\u0000") })
+        }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.FAILED)
+
+        assertEquals("java.lang.IllegalStateException: B is broken", w.runner.status("r")!!.error)
+        await("the listener") { events.finished.isNotEmpty() }
+        assertNotNull(events.finished.single().third)
+        assertEquals(0, w.runner.poll(), "a failed run is not retried by itself")
+        assertFailsWith<IllegalArgumentException> { w.runner.wake("r", mapOf("x" to 1)) }
+
+        broken.set(false)
+        assertTrue(w.runner.wake("r"))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "B", "C"), called("r"))
+        assertEquals(1, calls.filter { it.node == "B" }.map { it.key }.toSet().size, "same key on retry")
+        assertFalse(w.runner.wake("r"))
+        assertFalse(w.runner.wake("unknown"))
+    }
+
+    /** Fails appends of [kind] while [failures] last. */
+    private class FlakyStore(private val log: HistoryStore, private val kind: Kind, val failures: AtomicInteger) :
+        HistoryStore by log {
+        override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
+            if (events.any { it.kind == kind } && failures.getAndDecrement() > 0) throw SQLException("database gone")
+            return log.append(runId, expectedNextSeq, events)
+        }
+    }
+
+    @Test
+    fun `a database error leaves the run to be claimed again`() {
+        val b = newBackend()
+        val events = Events()
+        val store = FlakyStore(b.store, Kind.CHECKPOINT_SAVED, AtomicInteger(1))
+        val w = worker(store, b.queue, events, SHORT) { chain(it, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.DONE)
+
+        assertEquals("r", events.abandoned.single().first)
+        assertEquals(2L, w.runner.status("r")!!.epoch)
+        assertEquals(listOf("A", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a run that never gets through is failed after the attempts allowed`() {
+        val b = newBackend()
+        val events = Events()
+        val store = FlakyStore(b.store, Kind.CHECKPOINT_SAVED, AtomicInteger(Int.MAX_VALUE))
+        val w = worker(store, b.queue, events, SHORT, maxAttempts = 3) { chain(it, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.FAILED)
+
+        assertEquals("gave up after 3 claims that did not finish", w.runner.status("r")!!.error)
+        assertEquals(3, events.abandoned.size)
+        assertEquals(3, b.store.kinds("r").count { it == Kind.RUN_CLAIMED })
+    }
+
+    @Test
+    fun `a node longer than the lease keeps its run`() {
+        val b = newBackend()
+        val slow = worker(b.store, b.queue, lease = SHORT) { s ->
+            chain(s, { calls.add(it); if (it.node == "B") Thread.sleep(1_000) })
+        }.tracked()
+        val other = worker(b.store, b.queue) { chain(it, calls::add) }.tracked()
+        slow.runner.submit("r")
+        assertEquals(1, slow.runner.poll())
+        await("B to start") { "B" in called("r") }
+        while (b.queue.status("r") == RunStatus.RUNNING) {
+            assertEquals(0, other.runner.poll())
+            Thread.sleep(50)
+        }
+        assertEquals(RunStatus.DONE, b.queue.status("r"))
+        assertEquals(listOf("A", "B", "C"), called("r"))
+    }
+
+    /** A worker whose heartbeats are lost, as when its process stalls or is cut off. */
+    private class Stalled(private val queue: RunQueue) : RunQueue by queue {
+        override fun heartbeat(lease: durable.Lease, leaseMillis: Long) = true
+    }
+
+    @Test
+    fun `a replaced worker is rejected after the new owner finishes`() {
+        val b = newBackend()
+        val gate = Gate()
+        val oldEvents = Events()
+        val old = worker(b.store, Stalled(b.queue), oldEvents, SHORT) { s ->
+            chain(s, { calls.add(it); if (it.node == "B") gate.pass() })
+        }.tracked()
+        val new = worker(b.store, b.queue) { chain(it, calls::add) }.tracked()
+        old.runner.submit("r")
+        old.runner.poll()
+        gate.entered.await()
+
+        new.drive("r", RunStatus.DONE)
+        val log = b.store.read("r")
+        gate.open()
+        await("the old worker to give up") { oldEvents.abandoned.isNotEmpty() }
+
+        assertEquals(log, b.store.read("r"), "the old worker wrote nothing")
+        assertEquals(RunStatus.DONE, b.queue.status("r"))
+        assertTrue(oldEvents.finished.isEmpty())
+        assertEquals(listOf("A", "B", "C"), b.store.lastVisits("r"))
+        assertEquals(1, calls.filter { it.node == "B" }.map { it.key }.toSet().size, "both ran B with one key")
+    }
+
+    @Test
+    fun `a replaced worker is rejected before the new owner has saved anything`() {
+        val b = newBackend()
+        val oldGate = Gate()
+        val newGate = Gate()
+        val oldEvents = Events()
+        val old = worker(b.store, Stalled(b.queue), oldEvents, SHORT) { s ->
+            chain(s, { if (it.node == "B") oldGate.pass() })
+        }.tracked()
+        val new = worker(b.store, b.queue) { s -> chain(s, { if (it.node == "B") newGate.pass() }) }.tracked()
+        old.runner.submit("r")
+        old.runner.poll()
+        oldGate.entered.await()
+        await("the new owner to claim") { new.runner.poll() == 1 }
+        newGate.entered.await()
+        val log = b.store.read("r")
+        assertEquals(Kind.RUN_CLAIMED, log.last().kind, "the claim is all the new owner has written")
+
+        oldGate.open()
+        await("the old worker to give up") { oldEvents.abandoned.isNotEmpty() }
+        assertEquals(log, b.store.read("r"), "the old worker wrote nothing")
+        assertEquals(RunStatus.RUNNING, b.queue.status("r"))
+
+        newGate.open()
+        await("the new owner to finish") { b.queue.status("r") == RunStatus.DONE }
+        assertEquals(listOf("A", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a claim older than one in the log is refused`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it) }.tracked()
+        w.saver.claim("r", 2, "new")
+        val log = b.store.read("r")
+        assertFailsWith<durable.ConcurrencyException> { w.saver.claim("r", 1, "old") }
+        assertFailsWith<durable.ConcurrencyException> { w.saver.claim("r", 2, "other") }
+        assertEquals(log, b.store.read("r"))
+        w.saver.claim("r", 2, "new")
+        w.saver.claim("r", 3, "a".repeat(500))
+        assertFailsWith<durable.ConcurrencyException> { w.saver.claim("r", 3, "b") }
+        w.saver.claim("r", 3, "a".repeat(500))
+    }
+
+    private fun pausedBefore(b: Backend, queue: RunQueue = b.queue, release: Boolean = true) =
+        worker(b.store, queue, lease = SHORT) { s ->
+            chain(s, calls::add) { interruptBefore("B").releaseThread(release) }
+        }.tracked()
+
+    @Test
+    fun `a paused run waits until woken, and takes the update`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(listOf("A"), called("r"))
+        assertEquals(0, w.runner.poll())
+
+        assertTrue(w.runner.wake("r", mapOf(VISITS to listOf("approved"))))
+        assertFalse(w.runner.wake("r", mapOf(VISITS to listOf("again"))), "already woken")
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "C"), called("r"))
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a node that fails after the pause is retried with the update, without pausing again`() {
+        val b = newBackend()
+        val broken = AtomicBoolean(true)
+        val w = worker(b.store, b.queue) { s ->
+            chain(s, { calls.add(it); if (it.node == "B" && broken.get()) error("no") }) { interruptBefore("B") }
+        }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        w.runner.wake("r", mapOf(VISITS to listOf("approved")))
+        w.drive("r", RunStatus.FAILED)
+        broken.set(false)
+        w.runner.wake("r")
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    /** The process stops after the graph returns, before the queue is told. */
+    private class LosesFirstFinish(private val queue: RunQueue) : RunQueue by queue {
+        private val lost = AtomicBoolean(false)
+        override fun finish(lease: durable.Lease, status: RunStatus, error: String?): Boolean {
+            if (!lost.getAndSet(true)) throw SQLException("gone")
+            return queue.finish(lease, status, error)
+        }
+    }
+
+    @Test
+    fun `a crash at a pause before a node does not skip the pause`() {
+        val b = newBackend()
+        val w = pausedBefore(b, LosesFirstFinish(b.queue))
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(2L, w.runner.status("r")!!.epoch, "claimed twice")
+        assertEquals(listOf("A"), called("r"), "B needs approval")
+    }
+
+    @Test
+    fun `a crash at a pause after a node does not skip the pause`() {
+        val b = newBackend()
+        val w = worker(b.store, LosesFirstFinish(b.queue), lease = SHORT) { s ->
+            chain(s, calls::add) { interruptAfter("A") }
+        }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(2L, w.runner.status("r")!!.epoch)
+        assertEquals(listOf("A"), called("r"))
+        w.runner.wake("r")
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "C"), called("r"))
+    }
+
+    private fun lostFinish(release: Boolean) {
+        val b = newBackend()
+        val w = worker(b.store, LosesFirstFinish(b.queue), lease = SHORT) { s ->
+            chain(s, calls::add) { releaseThread(release) }
+        }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.DONE)
+        assertEquals(2L, w.runner.status("r")!!.epoch)
+        assertEquals(listOf("A", "B", "C"), called("r"), "nothing ran twice")
+    }
+
+    @Test
+    fun `a finished and released run is not started again`() = lostFinish(release = true)
+
+    @Test
+    fun `a finished run that keeps its checkpoints is not run again`() = lostFinish(release = false)
+
+    @Test
+    fun `a node that interrupts itself pauses until the state satisfies it`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { saver -> approvalGraph(saver, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        w.runner.wake("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(emptyList(), called("r"))
+        w.runner.wake("r", mapOf("approved" to true))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A"), called("r"))
+    }
+
+    @Test
+    fun `a runner whose own lease ran out does not run the run twice at once`() {
+        val b = newBackend()
+        val gate = Gate()
+        val w = worker(b.store, Stalled(b.queue), lease = SHORT) { s ->
+            chain(s, { calls.add(it); if (it.node == "B") gate.pass() })
+        }.tracked()
+        w.runner.submit("r")
+        w.runner.poll()
+        gate.entered.await()
+        Thread.sleep(SHORT.toMillis() * 2)
+        assertEquals(0, w.runner.poll())
+        gate.open()
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "C"), called("r"))
+    }
+
+    @Test
+    fun `a replaced worker cannot write to a compiled subgraph's log`() {
+        val b = newBackend()
+        val oldGate = Gate()
+        val newGate = Gate()
+        val oldEvents = Events()
+        fun nested(queue: RunQueue, events: Events, lease: Duration, gate: Gate) = worker(
+            b.store, queue, events, lease,
+            subgraphs = mapOf("sub" to SubgraphStart("X")),
+        ) { s -> nestedGraph(s) { calls.add(it); if (it.node == "Y") gate.pass() } }.tracked()
+        val old = nested(Stalled(b.queue), oldEvents, SHORT, oldGate)
+        val new = nested(b.queue, Events(), Duration.ofSeconds(60), newGate)
+        old.runner.submit("r")
+        old.runner.poll()
+        oldGate.entered.await()
+        await("the new owner to claim") { new.runner.poll() == 1 }
+        newGate.entered.await()
+        val child = (b.store as RunCatalog).runIds("r_").single()
+        val log = b.store.read(child)
+
+        oldGate.open()
+        await("the old worker to give up") { oldEvents.abandoned.isNotEmpty() }
+        assertEquals(log, b.store.read(child), "the old worker wrote nothing")
+
+        newGate.open()
+        await("the new owner to finish") { b.queue.status("r") == RunStatus.DONE }
+        assertEquals(listOf("X", "Y"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a parallel branch that outlives its failed run writes nothing`() {
+        val b = newBackend()
+        val gate = Gate()
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val w = worker(b.store, b.queue, configure = { it.addParallelNodeExecutor("A", executor) }) { s ->
+                diamond(s) { call ->
+                    if (call.node == "B") {
+                        gate.entered.await()
+                        error("B failed")
+                    }
+                    if (call.node == "C") gate.pass()
+                }
+            }.tracked()
+            w.runner.submit("r")
+            w.drive("r", RunStatus.FAILED)
+            // The runner gives the run up just after finishing it.
+            Thread.sleep(200)
+            val log = b.store.read("r")
+            gate.open()
+            executor.shutdown()
+            assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS))
+            assertEquals(log, b.store.read("r"))
+        } finally {
+            gate.open()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `closing waits for the runs in progress and claims no more`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { s -> chain(s, { Thread.sleep(100) }) }.tracked()
+        w.runner.submit("r")
+        w.runner.poll()
+        w.runner.close()
+        assertEquals(RunStatus.DONE, b.queue.status("r"))
+        w.runner.submit("later")
+        assertEquals(0, w.runner.poll())
+        assertFailsWith<IllegalStateException> { w.runner.start() }
+    }
+}
+
+class InMemoryRunnerTest : RunnerContract() {
+    override fun newBackend() = memoryBackend()
+}
+
+class PostgresRunnerTest : RunnerContract() {
+    override fun newBackend() = postgresBackend()
+}

@@ -7,6 +7,7 @@ LangGraph4j drives execution. This project plugs in around it:
 - **Trace.** Each node run records a step with the ids of its parents, so a failure shows the path that led to it.
 - **Event log.** Append-only per run, with optimistic concurrency on `(run_id, seq)`. It is the source of truth.
 - **Durable resume.** A checkpoint saver rebuilds LangGraph4j checkpoints from the log, in memory or Postgres, and can skip finished parallel branches.
+- **Runner.** Workers lease runs from a queue, and a new owner writes a claim event so that the old one's writes are rejected.
 - **Context.** An ADK session service over the same log, so ADK compaction works from it.
 
 | Module | What it is |
@@ -15,8 +16,9 @@ LangGraph4j drives execution. This project plugs in around it:
 | `trace-langgraph4j` | Tracing for existing graphs |
 | `store-postgres` | The event log in Postgres, with migrations |
 | `checkpoint-saver` | LangGraph4j checkpoint saver over the log |
+| `runner` | Shares runs between workers |
 | `adk-session` | ADK session service over the log |
-| `testkit` | Contract tests for stores, and a throwaway Postgres |
+| `testkit` | Contract tests for stores and run queues, and a throwaway Postgres |
 | `spikes/` | Experiments that informed the modules; not for use |
 
 ## Tracing a graph
@@ -46,5 +48,5 @@ Requires JDK 17. Tests download Postgres binaries and run their own server; no D
 
 - Nothing is published.
 - Tested with LangGraph4j 1.9.10, ADK 1.15.0 and Postgres 17. The ADK tests use a scripted model.
-- There is no runner: nothing yet leases runs to workers, so run one process per run.
+- The runner has been tested on one machine, with no load target. It has no timers, scheduled retries, cancellation or graph version check.
 - Every node must be traced for parents to be right.

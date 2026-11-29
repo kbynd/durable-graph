@@ -25,6 +25,12 @@ enum class Kind {
     SHARED_STATE,
     /** One ADK event of a session, as JSON. Compaction summaries use [CONTEXT_COMPACTED]. */
     SESSION_EVENT,
+    /** The input of a run handed to a runner. */
+    RUN_SUBMITTED,
+    /** A worker took the run over: writers that read the log earlier are now rejected. */
+    RUN_CLAIMED,
+    /** A paused run may go on from one checkpoint, with a state update. */
+    RUN_WOKEN,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */

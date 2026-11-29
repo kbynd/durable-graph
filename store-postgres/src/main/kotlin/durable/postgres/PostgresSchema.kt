@@ -30,6 +30,21 @@ internal object PostgresSchema {
         ),
         // 2: listing runs by prefix, which the primary key cannot serve under most collations.
         listOf("CREATE INDEX workflow_events_run_prefix ON workflow_events (run_id text_pattern_ops)"),
+        // 3: the run queue. Unlike the log, its rows are updated: they say who has a run now.
+        listOf(
+            """
+            CREATE TABLE durable_runs (
+                run_id   TEXT        PRIMARY KEY,
+                status   TEXT        NOT NULL,
+                owner    TEXT,
+                epoch    BIGINT      NOT NULL DEFAULT 0,
+                attempts INT         NOT NULL DEFAULT 0,
+                due_at   TIMESTAMPTZ NOT NULL,
+                error    TEXT
+            )
+            """.trimIndent(),
+            "CREATE INDEX durable_runs_due ON durable_runs (due_at) WHERE status IN ('RUNNABLE', 'RUNNING')",
+        ),
     )
 
     val version = migrations.size

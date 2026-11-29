@@ -1,6 +1,6 @@
 # checkpoint-saver
 
-A LangGraph4j checkpoint saver over the event log. Usage and limits are in the [user guide](../docs/user-guide.md#durable-resume).
+A LangGraph4j checkpoint saver over the event log. Usage and limits are in the [user guide](../docs/user-guide.md#durable-resume). To share runs between workers, see the [runner](../docs/user-guide.md#running-with-several-workers).
 
 ## Measurements (plan step 2.6)
 
