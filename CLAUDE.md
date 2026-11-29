@@ -9,12 +9,15 @@ Kotlin library that adds a causal trace, a durable event log and ADK context to 
 
 ## Commands
 
-Use the wrapper. The toolchain is pinned to JDK 17, which must be installed (no toolchain download is configured).
+Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.properties`) are pinned to JDK 17, which must be installed (no download is configured). An `IllegalArgumentException` naming a Java version from `compileKotlin` means an older Kotlin daemon on a newer JDK is being reused (an IDE can start one): stop that process.
 
 ```sh
 ./gradlew build                                                   # compile and test
 ./gradlew test --tests durable.trace.TraceStepsTest               # one class
 ./gradlew test --tests 'durable.trace.TraceStepsTest.step ids*'   # one test
+./gradlew :trace-langgraph4j:test                                 # one module
+./gradlew :spikes:langgraph4j:test
+./gradlew :spikes:adk:test
 ```
 
 No linter is configured.
@@ -22,17 +25,31 @@ No linter is configured.
 ## Architecture
 
 - **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (in-memory and Postgres). `Trace` walks the `parents` seqs on `RUN_STARTED` / `NODE_COMPLETED` / `NODE_FAILED` events. Nothing in `src/main` writes node events yet.
-- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in a graph-state appender channel. `integration/langgraph4j/TracedNodes.kt` wraps node bodies with it and carries failed steps on `TracedFailure`.
+- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `addTracing()` (traces a built graph, reading predecessors from its own edges), `traced` (wraps one node body against a hand-written `GraphDef`), `tracedWithKey` (also passes the idempotency key, run id plus step id), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
-### Planned (not built)
+### Checkpoint saver (spike) and runner (not built)
 
-A `BaseCheckpointSaver` implementation over `HistoryStore`: each save appends the whole checkpoint (state, node, next node), and a hydrator returns a LangGraph4j `Checkpoint` from the log. A runner claims a whole run with a lease, appends a claim event, and resumes the graph.
+`spikes/langgraph4j` holds `EventLogSaver`, a `BaseCheckpointSaver` over `HistoryStore`: each save appends the whole checkpoint, and a fold over the log hydrates it. Its results and limits are in `spikes/langgraph4j/README.md`; read that before building the real module (step 2.4). A runner (phase 3) will claim a whole run with a lease, append a claim event, and resume the graph.
+
+`spikes/adk` holds `LogSessionService`, an ADK `BaseSessionService` over the same store with one log per session. Read `spikes/adk/README.md` before building the real module (phase 4).
 
 ### Invariants
 
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
+- A parent is a declared predecessor's latest step that nothing has followed. `cap` records that in `followed` before dropping steps, and merging must keep the mark. An untraced node breaks this.
+- The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
+- The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
+- A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
+- Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
+- Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
+- `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
+- A session has its own log: another writer on a run's log would make the checkpoint saver's position stale.
+- `Event.fromJson` reads ADK's removed-state marker back as a string; a session service must turn it into `State.REMOVED`.
+- ADK needs a newer Kotlin than 2.0.21; only the spike gets away with `-Xskip-metadata-version-check`.
+- LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
+- Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
 
 ## Decisions already made
@@ -50,7 +67,5 @@ A `BaseCheckpointSaver` implementation over `HistoryStore`: each save appends th
 
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
-- `integration/langgraph4j/TracedNodes.kt` is **UNVERIFIED**: not in a source set, written from docs, never compiled.
-- Known trace gap (step 1.4): with conditional routes or loops, a join can list a parent from a branch that did not run this time.
 
-Next: phase 1, starting with the LangGraph4j 1.9.10 resume spike (1.1) and the minimal checkpoint saver spike (1.2).
+Steps 1.1 and 1.2 are done (go), and 1.3 to 1.6 are done. Step 1.7 (ADK compaction spike) is done (go). Left in phase 1: the Bedrock spike (1.8, needs AWS access) and publishing (1.9).

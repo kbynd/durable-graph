@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -40,10 +41,29 @@ class TraceStepsTest {
     }
 
     @Test
-    fun `second visit of a stage gets the next number and the latest predecessor`() {
-        val again = TraceSteps.next("A", listOf("B"), all)
+    fun `second visit of a stage gets the next number and the step that led back to it`() {
+        val again = TraceSteps.next("A", listOf("D"), all)
         assertEquals("A#1", again.id)
-        assertEquals(listOf("B#0"), again.parents)
+        assertEquals(listOf("D#0"), again.parents)
+    }
+
+    @Test
+    fun `a predecessor that already led somewhere is not a parent again`() {
+        // D can follow B directly, or A can skip B. B#0 already led to D#0.
+        val a1 = TraceSteps.next("A", listOf("D"), all)
+        val next = TraceSteps.next("D", listOf("A", "B", "C"), all + a1)
+        assertEquals(listOf("A#1"), next.parents)
+    }
+
+    @Test
+    fun `cap does not turn a used predecessor back into a parent`() {
+        fun step(stage: String, vararg parents: String, n: Int = 0) = TraceStep("$stage#$n", stage, parents.toList())
+        // P led to C#0. C later ran again from R, so cap may drop C#0 while P#0 stays.
+        val steps = listOf(step("P"), step("C", "P#0"), step("R", "C#0"), step("C", "R#0", n = 1))
+        val capped = TraceSteps.cap(steps, 3)
+        assertEquals(listOf("P#0", "R#0", "C#1"), capped.map { it.id })
+
+        assertEquals(listOf("C#1"), TraceSteps.next("D", listOf("P", "C"), capped).parents)
     }
 
     @Test
@@ -82,6 +102,17 @@ class TraceStepsTest {
             steps = TraceSteps.cap(steps + step, 1)
         }
         assertEquals(issued.distinct(), issued)
+    }
+
+    @Test
+    fun `idempotency key joins the run id and step id`() {
+        assertEquals("run-1/D#0", TraceSteps.idempotencyKey("run-1", d.id))
+    }
+
+    @Test
+    fun `idempotency keys cannot collide through separators`() {
+        assertNotEquals(TraceSteps.idempotencyKey("a/b", "c#0"), TraceSteps.idempotencyKey("a", "b/c#0"))
+        assertNotEquals(TraceSteps.idempotencyKey("a", "b/c#0"), TraceSteps.idempotencyKey("a", "b%2Fc#0"))
     }
 
     @Test

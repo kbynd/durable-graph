@@ -13,6 +13,14 @@ enum class Kind {
     SNAPSHOT,
     CONTEXT_COMPACTED,
     RUN_COMPLETED,
+    /** A whole LangGraph4j checkpoint: a new one, or a replacement of an earlier one. */
+    CHECKPOINT_SAVED,
+    /** The checkpoints saved so far no longer resume the run; they stay in the log. */
+    CHECKPOINTS_RELEASED,
+    /** An ADK session was created; the payload is its initial state. */
+    SESSION_CREATED,
+    /** One ADK event of a session, as JSON. Compaction summaries use [CONTEXT_COMPACTED]. */
+    SESSION_EVENT,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */
