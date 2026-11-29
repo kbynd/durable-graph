@@ -1,0 +1,245 @@
+package durable.adk
+
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ObjectNode
+import com.google.adk.events.Event
+import com.google.adk.sessions.BaseSessionService
+import com.google.adk.sessions.GetSessionConfig
+import com.google.adk.sessions.ListEventsResponse
+import com.google.adk.sessions.ListSessionsResponse
+import com.google.adk.sessions.Session
+import com.google.adk.sessions.SessionException
+import com.google.adk.sessions.State
+import durable.ConcurrencyException
+import durable.HistoryStore
+import durable.Kind
+import durable.NewEvent
+import durable.RunCatalog
+import durable.WorkflowEvent
+import durable.appendRetrying
+import io.reactivex.rxjava3.core.Completable
+import io.reactivex.rxjava3.core.Maybe
+import io.reactivex.rxjava3.core.Single
+import java.time.Instant
+import java.util.Optional
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentMap
+
+/**
+ * An ADK session service whose only storage is the append-only event log, with
+ * one log per session and one for each app's and each user's shared state. ADK
+ * sees only the events flagged conversational. Summaries made by compaction are
+ * events like any other: the events they cover stay in the log.
+ *
+ * **One writer at a time.** An append is rejected with [ConcurrencyException]
+ * unless the session object being appended to holds the session's newest event,
+ * so a second writer cannot interleave with the first. A session loaded with its
+ * newest events filtered out cannot be appended to.
+ *
+ * **Differences from ADK's in-memory service:**
+ * - An event that would not be later than the one before it is stamped one
+ *   millisecond after it. ADK otherwise drops an event from context if it shares
+ *   a millisecond with the end of a summary.
+ * - A change to shared `app:` or `user:` state is saved just after the event
+ *   that made it, not atomically with it. Concurrent changes: the last one wins.
+ * - [deleteSession] is not supported, because the log is append-only.
+ * - [listSessions] needs a store that is also a [RunCatalog].
+ */
+class LogSessionService(private val store: HistoryStore) : BaseSessionService {
+    private val json = ObjectMapper()
+
+    @Deprecated("Deprecated in ADK, but still the abstract method")
+    override fun createSession(
+        appName: String,
+        userId: String,
+        state: ConcurrentMap<String, Any>?,
+        sessionId: String?,
+    ): Single<Session> = Single.fromCallable {
+        val id = sessionId?.trim()?.ifEmpty { null } ?: UUID.randomUUID().toString()
+        val (shared, own) = state.orEmpty().filterKeys { !it.startsWith(State.TEMP_PREFIX) }
+            .entries.partition { sharedScope(it.key) != null }
+        val created = NewEvent(Kind.SESSION_CREATED, payload = encodeState(own.associate { it.key to it.value }))
+        try {
+            // Appending at position 0 refuses a session that already exists.
+            store.append(sessionLog(appName, userId, id), 0, listOf(created))
+        } catch (e: ConcurrencyException) {
+            throw SessionException("Session $id already exists")
+        }
+        saveSharedState(appName, userId, shared.associate { it.key to it.value })
+        load(appName, userId, id)!!
+    }
+
+    override fun getSession(
+        appName: String,
+        userId: String,
+        sessionId: String,
+        config: Optional<GetSessionConfig>,
+    ): Maybe<Session> = Maybe.fromCallable {
+        load(appName, userId, sessionId)?.also { session ->
+            val events = session.events()
+            config.flatMap { it.numRecentEvents() }.ifPresent { n ->
+                if (n < events.size) events.subList(0, events.size - n).clear()
+            }
+            config.flatMap { it.afterTimestamp() }.ifPresent { after ->
+                events.removeIf { Instant.ofEpochMilli(it.timestamp()).isBefore(after) }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION") // Session.events() is how ADK exposes the live list.
+    override fun appendEvent(session: Session, event: Event): Single<Event> = Single.defer {
+        if (event.partial().orElse(false)) return@defer Single.just(event)
+        val appName = session.appName()
+        val userId = session.userId()
+        val log = sessionLog(appName, userId, session.id())
+
+        // The position is read first: anything appended after it makes the append fail.
+        val position = store.nextSeq(log)
+        if (position == 0L) throw SessionException("Session ${session.id()} does not exist")
+        val newest = newestEvent(log)
+        val newestId = newest?.let { json.readTree(it.payload).path("id").asText() }
+        val held = synchronized(session.events()) { session.events().toList() }
+        if (newestId != held.lastOrNull()?.id()) {
+            throw ConcurrencyException(
+                "Session ${session.id()} has changed: its newest event is $newestId, " +
+                    "and the caller's is ${held.lastOrNull()?.id()}. Load the session again.",
+            )
+        }
+
+        val compaction = event.actions().compaction().isPresent
+        val previous = held.filter { !it.actions().compaction().isPresent }.maxOfOrNull { it.timestamp() }
+        val stamped = if (!compaction && previous != null && event.timestamp() <= previous) {
+            event.toBuilder().timestamp(previous + 1).build()
+        } else {
+            event
+        }
+        val kind = if (compaction) Kind.CONTEXT_COMPACTED else Kind.SESSION_EVENT
+        store.append(log, position, listOf(NewEvent(kind, payload = encode(stamped), conversational = true)))
+        saveSharedState(
+            appName,
+            userId,
+            stamped.actions().stateDelta().filterKeys { sharedScope(it) != null },
+        )
+        // The default updates the caller's session object: its state and event list.
+        super.appendEvent(session, stamped)
+    }
+
+    override fun listEvents(appName: String, userId: String, sessionId: String): Single<ListEventsResponse> =
+        Single.fromCallable {
+            ListEventsResponse.builder().events(load(appName, userId, sessionId)?.immutableEvents().orEmpty()).build()
+        }
+
+    /** The user's sessions with their state, without their events. */
+    override fun listSessions(appName: String, userId: String): Single<ListSessionsResponse> = Single.fromCallable {
+        val catalog = store as? RunCatalog
+            ?: throw UnsupportedOperationException("Listing sessions needs a store that is a RunCatalog")
+        val prefix = sessionLog(appName, userId, "")
+        val sessions = catalog.runIds(prefix).mapNotNull { run ->
+            load(appName, userId, unescape(run.removePrefix(prefix)), withEvents = false)
+        }
+        ListSessionsResponse.builder().sessions(sessions).build()
+    }
+
+    override fun deleteSession(appName: String, userId: String, sessionId: String): Completable =
+        Completable.error(UnsupportedOperationException("The event log is append-only"))
+
+    /** The newest event ADK knows about, read without loading the whole log where possible. */
+    private fun newestEvent(log: String): WorkflowEvent? {
+        val latest = listOfNotNull(store.latest(log, Kind.SESSION_EVENT), store.latest(log, Kind.CONTEXT_COMPACTED))
+        return if (latest.all { it.conversational }) {
+            latest.maxByOrNull { it.seq }
+        } else {
+            store.read(log).lastOrNull { it.isSessionEvent() }
+        }
+    }
+
+    private fun WorkflowEvent.isSessionEvent() =
+        conversational && (kind == Kind.SESSION_EVENT || kind == Kind.CONTEXT_COMPACTED)
+
+    private fun sessionLog(appName: String, userId: String, sessionId: String) =
+        "adk/session/${escape(appName)}/${escape(userId)}/${escape(sessionId)}"
+
+    private fun sharedLog(scope: String, appName: String, userId: String) =
+        if (scope == State.APP_PREFIX) "adk/app/${escape(appName)}" else "adk/user/${escape(appName)}/${escape(userId)}"
+
+    private fun escape(part: String) = part.replace("%", "%25").replace("/", "%2F")
+
+    private fun unescape(part: String) = part.replace("%2F", "/").replace("%25", "%")
+
+    private fun sharedScope(key: String): String? =
+        listOf(State.APP_PREFIX, State.USER_PREFIX).firstOrNull { key.startsWith(it) }
+
+    private fun saveSharedState(appName: String, userId: String, delta: Map<String, Any>) {
+        delta.entries.groupBy { sharedScope(it.key)!! }.forEach { (scope, entries) ->
+            val change = NewEvent(Kind.SHARED_STATE, payload = encodeState(entries.associate { it.key to it.value }))
+            store.appendRetrying(sharedLog(scope, appName, userId), listOf(change))
+        }
+    }
+
+    private fun encodeState(state: Map<String, Any>): String = json.writeValueAsString(state)
+
+    private fun applyState(target: MutableMap<String, Any>, delta: Map<String, Any?>) {
+        delta.forEach { (key, value) ->
+            if (value == null || value == State.REMOVED || value == REMOVED_MARKER) {
+                target.remove(key)
+            } else {
+                target[key] = value
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun stateOf(event: WorkflowEvent) = json.readValue(event.payload, Map::class.java) as Map<String, Any?>
+
+    /** The event as JSON, without temporary state, which is for the running invocation only. */
+    private fun encode(event: Event): String {
+        val tree = json.readTree(event.toJson()) as ObjectNode
+        (tree.path("actions").path("stateDelta") as? ObjectNode)?.let { delta ->
+            delta.remove(delta.fieldNames().asSequence().filter { it.startsWith(State.TEMP_PREFIX) }.toList())
+        }
+        return json.writeValueAsString(tree)
+    }
+
+    /**
+     * ADK writes [State.REMOVED] to JSON as a marker string, and [Event.fromJson]
+     * reads it back as that string, which would store it instead of removing the key.
+     */
+    private fun decode(payload: String): Event = Event.fromJson(payload).also { event ->
+        event.actions().stateDelta().replaceAll { _, value -> if (value == REMOVED_MARKER) State.REMOVED else value }
+    }
+
+    /** A session is a fold over its log, plus the shared state. */
+    private fun load(appName: String, userId: String, sessionId: String, withEvents: Boolean = true): Session? {
+        val log = store.read(sessionLog(appName, userId, sessionId))
+        val created = log.firstOrNull { it.kind == Kind.SESSION_CREATED } ?: return null
+        val events = log
+            .filter { it.isSessionEvent() }
+            .map { decode(it.payload!!) }
+        val state = ConcurrentHashMap<String, Any>()
+        applyState(state, stateOf(created))
+        events.forEach { event ->
+            applyState(
+                state,
+                event.actions().stateDelta()
+                    .filterKeys { !it.startsWith(State.TEMP_PREFIX) && sharedScope(it) == null },
+            )
+        }
+        for (scope in listOf(State.APP_PREFIX, State.USER_PREFIX)) {
+            store.read(sharedLog(scope, appName, userId))
+                .filter { it.kind == Kind.SHARED_STATE }
+                .forEach { applyState(state, stateOf(it)) }
+        }
+        return Session.builder(sessionId)
+            .appName(appName)
+            .userId(userId)
+            .state(state)
+            .events(if (withEvents) events.toMutableList() else mutableListOf())
+            .lastUpdateTime(Instant.ofEpochMilli(log.last().tsMillis))
+            .build()
+    }
+
+    private companion object {
+        val REMOVED_MARKER: String = ObjectMapper().convertValue(State.REMOVED, String::class.java)
+    }
+}
