@@ -293,7 +293,7 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 })
 ```
 
-- A turn that was answered is returned from the log. A turn that stopped before its answer runs again, and its first message stays in the conversation.
+- A turn that was answered is returned from the log. A turn that stopped before its answer, or got an empty or error reply, runs again, and its first message stays in the conversation.
 - `runOnce` treats the first final response as the answer, so use it with a single agent.
 - One writer per session: appending to a session object that is out of date throws `ConcurrencyException`. Load the session again.
 - An event is stamped one millisecond later if it would not be later than the one before it. ADK can otherwise drop it from context.

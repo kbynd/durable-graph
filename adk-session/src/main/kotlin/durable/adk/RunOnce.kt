@@ -22,7 +22,8 @@ const val TURN_KEY = "durable:turn"
  * is no gap between an answer and the record of it. A turn that stopped before
  * its answer is run again, and its first message stays in the conversation.
  *
- * "Answered" means the turn holds a final response, which is right for a single
+ * "Answered" means the turn holds a final response with something in it, so an
+ * empty or error reply is asked again. That is right for a single
  * agent. With several agents taking turns, the first final response would count
  * even if later agents had not run.
  */
@@ -49,7 +50,13 @@ private fun answerTo(key: String, events: List<Event>): List<Event> {
     for (message in events.filter { it.actions().stateDelta()[TURN_KEY] == key }) {
         val after = events.filter { it.invocationId() == message.invocationId() && it.id() != message.id() }
             .filter { !it.actions().compaction().isPresent }
-        if (after.any { it.author() != "user" && it.content().isPresent && it.finalResponse() }) return after
+        if (after.any { it.author() != "user" && it.finalResponse() && it.saysSomething() }) return after
     }
     return emptyList()
+}
+
+/** True if the event has any part other than blank text. */
+private fun Event.saysSomething(): Boolean = content().flatMap { it.parts() }.orElse(emptyList()).any { part ->
+    part.text().map { it.isNotBlank() }.orElse(false) || part.functionCall().isPresent ||
+        part.functionResponse().isPresent || part.inlineData().isPresent || part.fileData().isPresent
 }

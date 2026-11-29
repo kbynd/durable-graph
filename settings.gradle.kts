@@ -5,6 +5,8 @@ include("testkit")
 include("store-postgres")
 include("checkpoint-saver")
 include("adk-session")
+// Opt-in tests against a real model: see model-tests/README.md.
+include("model-tests")
 
 // Phase 1 spikes: throwaway-grade code that answers a design question.
 include("spikes:langgraph4j")
