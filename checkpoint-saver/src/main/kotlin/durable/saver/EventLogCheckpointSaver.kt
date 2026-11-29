@@ -1,5 +1,6 @@
 package durable.saver
 
+import durable.ConcurrencyException
 import durable.HeadReading
 import durable.HistoryStore
 import durable.Kind
@@ -30,6 +31,13 @@ import java.util.concurrent.CompletableFuture
 class SubgraphStart(val entry: String, val defaults: Map<String, Any> = emptyMap())
 
 /**
+ * What a new owner finds in a run's log. [finished] means the graph completed
+ * and released the run. [wakeUpdate] is not null if the run was woken at its
+ * [latest] checkpoint.
+ */
+class ClaimedRun(val latest: Checkpoint?, val finished: Boolean, val wakeUpdate: Map<String, Any>?)
+
+/**
  * A LangGraph4j checkpoint saver whose only storage is the append-only event
  * log. The thread id is the run id.
  *
@@ -45,7 +53,7 @@ class SubgraphStart(val entry: String, val defaults: Map<String, Any> = emptyMap
  * as both stores here are, only that one state is transferred too.
  *
  * Until the new owner of a run has written something, an old one can still
- * write. Closing that gap needs a claim event, which a runner must add.
+ * write. [claim] closes that gap: a runner calls it before it resumes a run.
  *
  * **Compiled subgraphs.** Give the parent and every subgraph this same instance
  * and list each subgraph, by its node id, in [subgraphs]. Without that, resume
@@ -73,7 +81,89 @@ class EventLogCheckpointSaver<S : AgentState>(
     @Synchronized
     fun forget(runId: String) {
         runs.remove(runId)
+        subgraphs.keys.forEach { runs.remove(subgraphRunId(runId, it)) }
     }
+
+    /**
+     * Takes a run over by appending a claim event to its log, and to the log of
+     * each of its [subgraphs], so that every writer that read them earlier is
+     * rejected from now on. [epoch] must grow each time the run changes hands: a
+     * claim older than one already in the log throws [ConcurrencyException].
+     *
+     * Do not claim a run that this instance is still executing.
+     */
+    @Synchronized
+    fun claim(runId: String, epoch: Long, owner: String): ClaimedRun {
+        require('\n' !in owner) { "an owner must not contain newlines" }
+        val folded = claimLog(runId, epoch, owner)
+        subgraphs.keys.forEach { claimLog(subgraphRunId(runId, it), epoch, owner) }
+        val latest = folded.current.firstOrNull()
+        return ClaimedRun(
+            latest = latest,
+            finished = latest == null && folded.released.isNotEmpty(),
+            wakeUpdate = latest?.let { folded.wakes[it.id()] }?.let { read(it.value) },
+        )
+    }
+
+    private fun claimLog(runId: String, epoch: Long, owner: String): Folded {
+        val event = NewEvent(Kind.RUN_CLAIMED, payload = "$CLAIM_FORMAT\n$epoch\n$owner")
+        repeat(CLAIM_ATTEMPTS) {
+            val folded = load(runId)
+            val held = folded.claim
+            if (held != null && (held.epoch > epoch || held.epoch == epoch && held.owner != owner)) {
+                throw ConcurrencyException("run $runId: claimed by ${held.owner} at epoch ${held.epoch}, after $epoch")
+            }
+            try {
+                val next = store.append(runId, folded.nextSeq, listOf(event))
+                runs[runId] = Run(next, folded.current, folded.results)
+                return folded
+            } catch (e: ConcurrencyException) {
+                // The old owner wrote in between: read again.
+            }
+        }
+        throw ConcurrencyException("run $runId: could not claim it in $CLAIM_ATTEMPTS attempts")
+    }
+
+    /**
+     * Writes a run's input as the first event of its log. False if the run was
+     * already submitted, in which case the first input stands.
+     */
+    fun submit(runId: String, input: Map<String, Any>): Boolean {
+        val event = NewEvent(Kind.RUN_SUBMITTED, payload = "$INPUT_FORMAT\n${serializer.writeDataAsString(input)}")
+        try {
+            store.append(runId, 0, listOf(event))
+            return true
+        } catch (e: ConcurrencyException) {
+            check(store.read(runId, 0, 1).single().kind == Kind.RUN_SUBMITTED) {
+                "run $runId already has a log that was not started by submitting it"
+            }
+            return false
+        }
+    }
+
+    /** The input a run was submitted with. */
+    fun submittedInput(runId: String): Map<String, Any> {
+        val first = store.read(runId, 0, 1).singleOrNull()
+        check(first?.kind == Kind.RUN_SUBMITTED) { "run $runId was never submitted" }
+        val (format, data) = first!!.payload!!.split("\n", limit = 2)
+        check(format == INPUT_FORMAT) { "run $runId: unknown input format $format" }
+        return read(data)
+    }
+
+    /**
+     * Records that a paused run may go on from its latest checkpoint, applying
+     * [update] to its state. Appends at [expectedNextSeq], so that it fails if
+     * anything was written after the caller looked. The last wake of a
+     * checkpoint wins.
+     */
+    fun recordWake(runId: String, expectedNextSeq: Long, update: Map<String, Any>) {
+        val latest = checkNotNull(load(runId).current.firstOrNull()) { "run $runId has no checkpoint to wake" }
+        val payload = "$WAKE_FORMAT\n${latest.id()}\n${serializer.writeDataAsString(update)}"
+        store.append(runId, expectedNextSeq, listOf(NewEvent(Kind.RUN_WOKEN, payload = payload)))
+        forget(runId)
+    }
+
+    private fun read(data: String): Map<String, Any> = serializer.readDataFromString(data).data()
 
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
@@ -216,12 +306,17 @@ class EventLogCheckpointSaver<S : AgentState>(
                 IllegalStateException("reusing() needs the idempotency key: call addTracing() and set a thread id")
             }
             val runId = threadId(config)
-            val recorded = synchronized(this) { run(runId).results[key] }?.value
+            // LangGraph4j loads a run before it calls a node. If this one is not
+            // loaded, it was given up before this parallel branch started.
+            val (held, found) = synchronized(this) { runs[runId].let { it to it?.results?.get(key) } }
+            val recorded = found?.value
             if (recorded != null) {
-                CompletableFuture.completedFuture(serializer.readDataFromString(recorded).data())
+                CompletableFuture.completedFuture(read(recorded))
+            } else if (held == null) {
+                action.apply(state, config)
             } else {
                 action.apply(state, config).thenApply { update ->
-                    if (update.values.none { it.cannotBeRecorded() }) record(runId, key, update)
+                    if (update.values.none { it.cannotBeRecorded() }) record(runId, held, key, update)
                     update
                 }
             }
@@ -238,9 +333,14 @@ class EventLogCheckpointSaver<S : AgentState>(
     private fun Any?.cannotBeRecorded() =
         this is AsyncGenerator<*> || this === AgentState.MARK_FOR_REMOVAL || this === AgentState.MARK_FOR_RESET
 
+    /**
+     * A parallel branch can finish after its run failed and was given up. Its
+     * result is then dropped: writing it would disturb whoever has the run now.
+     */
     @Synchronized
-    private fun record(runId: String, key: String, update: Map<String, Any>) {
+    private fun record(runId: String, held: Run, key: String, update: Map<String, Any>) {
         require('\n' !in key) { "idempotency keys must not contain newlines" }
+        if (runs[runId] !== held) return
         val data = serializer.writeDataAsString(update)
         append(runId, NewEvent(Kind.NODE_RESULT, payload = "$RESULT_FORMAT\n$key\n$data"))
         run(runId).results[key] = lazyOf(data)
@@ -251,7 +351,13 @@ class EventLogCheckpointSaver<S : AgentState>(
         val current: LinkedList<Checkpoint>,
         val released: List<List<Checkpoint>>,
         val results: MutableMap<String, Lazy<String>>,
+        /** The claim with the highest epoch. */
+        val claim: Claim?,
+        /** Wake updates by checkpoint id. */
+        val wakes: Map<String, Lazy<String>>,
     )
+
+    private class Claim(val epoch: Long, val owner: String)
 
     private fun load(runId: String): Folded = fold(
         if (store is HeadReading) store.readHeads(runId, HEAD_LENGTH) else store.read(runId),
@@ -263,6 +369,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         var current = LinkedList<Checkpoint>()
         val released = mutableListOf<List<Checkpoint>>()
         val results = HashMap<String, Lazy<String>>()
+        var claim: Claim? = null
+        val wakes = HashMap<String, Lazy<String>>()
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
@@ -286,10 +394,21 @@ class EventLogCheckpointSaver<S : AgentState>(
                     check(parts.fields[0] == RESULT_FORMAT) { "run ${e.runId} #${e.seq}: unknown node result format ${parts.fields[0]}" }
                     results[parts.fields[1]] = parts.rest
                 }
+                Kind.RUN_CLAIMED -> {
+                    val parts = parts(e, headsOnly, count = 3)
+                    check(parts.fields[0] == CLAIM_FORMAT) { "run ${e.runId} #${e.seq}: unknown claim format ${parts.fields[0]}" }
+                    val epoch = parts.fields[1].toLong()
+                    if (epoch >= (claim?.epoch ?: epoch)) claim = Claim(epoch, parts.rest.value)
+                }
+                Kind.RUN_WOKEN -> {
+                    val parts = parts(e, headsOnly, count = 3)
+                    check(parts.fields[0] == WAKE_FORMAT) { "run ${e.runId} #${e.seq}: unknown wake format ${parts.fields[0]}" }
+                    wakes[parts.fields[1]] = parts.rest
+                }
                 else -> Unit
             }
         }
-        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results)
+        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results, claim, wakes)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -351,6 +470,11 @@ class EventLogCheckpointSaver<S : AgentState>(
     private companion object {
         const val CHECKPOINT_FORMAT = "cp1"
         const val RESULT_FORMAT = "res1"
+        const val INPUT_FORMAT = "in1"
+        const val CLAIM_FORMAT = "claim1"
+        const val WAKE_FORMAT = "wake1"
+
+        const val CLAIM_ATTEMPTS = 20
 
         /** Enough for a checkpoint's header lines unless node names are very long. */
         const val HEAD_LENGTH = 300

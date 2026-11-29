@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Kotlin library that adds a causal trace, a durable event log and ADK context to **LangGraph4j** graphs.
 
-Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `adk-session`, `testkit`, and `spikes/`.
+Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `adk-session`, `testkit`, and `spikes/`.
 
 - Design note: https://claude.ai/artifact/BJWZ5nY8QZBQc2otK5Vkz5
 - Feature list and implementation plan (step numbers below refer to it): https://claude.ai/artifact/CWFX8ivfa3L6RSXAzuSsgG
@@ -20,6 +20,7 @@ Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.
 ./gradlew :trace-langgraph4j:test                                 # one module
 ./gradlew :spikes:langgraph4j:test
 ./gradlew :spikes:adk:test
+./gradlew :runner:test --rerun                                    # includes chaos and kill tests
 ./gradlew :checkpoint-saver:benchmark                             # report, no pass/fail
 DURABLE_MODEL=ollama ./gradlew :model-tests:test                  # real model, opt-in: model-tests/README.md
 ```
@@ -36,7 +37,7 @@ No linter is configured.
 
 - `checkpoint-saver`: `EventLogCheckpointSaver` appends each checkpoint whole and a fold rebuilds them. It also stores `NODE_RESULT` events for `reusing()`, and starts or releases compiled subgraphs.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
-- A runner (plan phase 3) will claim a whole run with a lease, append a claim event, and resume the graph.
+- `runner`: `Runner` leases runs from a `RunQueue` (`InMemoryRunQueue`; `PostgresRunQueue`; contract in `testkit`), claims the log through `saver.claim`, and resumes. The queue is mutable scheduling state; checkpoints stay in the log.
 - `spikes/` are superseded by these modules; their READMEs record how LangGraph4j and ADK behave.
 
 ### Invariants
@@ -51,6 +52,10 @@ No linter is configured.
 - Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale. Node results are appended through the saver for the same reason.
+- A claim's epoch comes from the queue and only grows; `claim` refuses one older than the log holds, and claims subgraph logs too.
+- A runner never claims a run it is still executing, and calls `saver.forget` before removing it from that set.
+- Resume skips `interruptBefore`/`interruptAfter` in LangGraph4j 1.9.10, so `Runner` checks the latest checkpoint for a pause before resuming.
+- `reusing` records only if the saver still holds the run it held when the node started: a parallel branch can outlive its run.
 - Node results count only until the next checkpoint save or release; the fold and the saver's cache must both clear them.
 - A subgraph's checkpoints are released *before* the parent's next checkpoint is appended, so a crash between them reruns the subgraph and never resumes a finished pass.
 - Checkpoint states are lazy (`LazyState`) and the saver loads event heads (`HeadReading`): nothing on the resume or release path may touch an older checkpoint's state.
@@ -59,7 +64,7 @@ No linter is configured.
 - ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
-- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`).
+- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`).
 
 ## Decisions already made
 
@@ -77,5 +82,5 @@ No linter is configured.
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
-- Phase 3 (runner) not started: one process per run until then.
+- Phase 3: steps 3.1 to 3.3 done, with basic wake for 3.5 and a chaos test for 3.7. Left: timers and retries (3.4), signals beyond wake, graph version guard (3.6).
 - Open decision: how user data is deleted from an append-only log.
