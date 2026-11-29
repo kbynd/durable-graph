@@ -17,6 +17,7 @@ Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.
 ./gradlew test --tests 'durable.trace.TraceStepsTest.step ids*'   # one test
 ./gradlew :trace-langgraph4j:test                                 # one module
 ./gradlew :spikes:langgraph4j:test
+./gradlew :spikes:adk:test
 ```
 
 No linter is configured.
@@ -31,6 +32,8 @@ No linter is configured.
 
 `spikes/langgraph4j` holds `EventLogSaver`, a `BaseCheckpointSaver` over `HistoryStore`: each save appends the whole checkpoint, and a fold over the log hydrates it. Its results and limits are in `spikes/langgraph4j/README.md`; read that before building the real module (step 2.4). A runner (phase 3) will claim a whole run with a lease, append a claim event, and resume the graph.
 
+`spikes/adk` holds `LogSessionService`, an ADK `BaseSessionService` over the same store with one log per session. Read `spikes/adk/README.md` before building the real module (phase 4).
+
 ### Invariants
 
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
@@ -42,6 +45,9 @@ No linter is configured.
 - Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
 - Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
+- A session has its own log: another writer on a run's log would make the checkpoint saver's position stale.
+- `Event.fromJson` reads ADK's removed-state marker back as a string; a session service must turn it into `State.REMOVED`.
+- ADK needs a newer Kotlin than 2.0.21; only the spike gets away with `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
@@ -62,4 +68,4 @@ No linter is configured.
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
 
-Steps 1.1 and 1.2 are done (go), and 1.3 to 1.6 are done. Left in phase 1: the ADK compaction spike (1.7), the Bedrock spike (1.8, needs AWS access) and publishing (1.9).
+Steps 1.1 and 1.2 are done (go), and 1.3 to 1.6 are done. Step 1.7 (ADK compaction spike) is done (go). Left in phase 1: the Bedrock spike (1.8, needs AWS access) and publishing (1.9).
