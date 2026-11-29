@@ -40,7 +40,7 @@ No linter is configured.
 - The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
 - A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
 - Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
-- In LangGraph4j 1.9.10 a compiled subgraph blocks resume if it has no saver, or if the run stopped before it started (`spikes/langgraph4j/README.md`, finding 5).
+- Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).

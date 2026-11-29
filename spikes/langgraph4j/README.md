@@ -29,8 +29,7 @@ Without an executor registered for the fan-out node, branches run one after anot
 | Release | Run no longer resumes; all events remain |
 | Flattened subgraph | Resumes inside the subgraph |
 | Compiled subgraph with its own saver, stopped inside it | Resumes; its checkpoints go under thread id `<run>_<subgraph id>` |
-| Compiled subgraph without a saver, stopped before or inside it | **Cannot resume** |
-| Compiled subgraph with a saver, stopped just before it starts | **Cannot resume** |
+| Compiled subgraph, other stop points | See [Compiled subgraphs](#compiled-subgraphs) |
 | Stale instance after another has written | Rejected, and stays rejected |
 | Stale instance after another has only read | **Still accepted** |
 
@@ -40,11 +39,32 @@ Without an executor registered for the fan-out node, branches run one after anot
 2. **The saver must not re-read the log on each call.** `AbstractCheckpointSaver` loads checkpoints before every get and put. `EventLogSaver` reads a run once and appends at the seq it last saw.
 3. **Fencing needs the claim event (3.3).** Until the new owner writes, an old worker can still append.
 4. **State must be serialisable.** The default serialiser uses Java serialisation. `TraceStep` failed with `NotSerializableException` and now implements `Serializable`.
-5. **Compiled subgraphs can block resume** (found during step 1.5). A parent resuming at one also resumes it, which fails without a saver (`Resume request without a configured checkpoint saver!`) or before it has a checkpoint (`... without a valid checkpoint!`). The second was shown with an interrupt before the subgraph; a process killed there leaves the same saved state (not tested with a kill). Flattened subgraphs are the safe choice until this is handled.
+5. **Compiled subgraphs can block resume** (found during step 1.5; details below). Our saver can fix the common case.
+
+## Compiled subgraphs
+
+A parent resuming at a compiled subgraph also resumes the subgraph (`SubgraphResumeTest`). Each write of a two-pass loop was lost in turn, which leaves the log as a killed process would. A real process kill was not used.
+
+| Subgraph setup | Result in LangGraph4j 1.9.10 | With `SubgraphStart` in `EventLogSaver` |
+| --- | --- | --- |
+| Flattened (`addNode` with a `StateGraph`) | Resumes after any lost write | Not needed |
+| No saver | **Cannot resume** if stopped before or inside it | Cannot help: no saver is called |
+| Saver, releases checkpoints (default) | **Cannot resume** if stopped before it starts, or after it finishes and before the parent saves | Resumes after any lost write |
+| Saver, `releaseThread(false)` | On a later loop pass, can **skip the subgraph and roll state back** with no error | Does not fix this |
+
+`SubgraphStart` names the subgraph's first node. When the saver is asked to resume a subgraph that has no checkpoint, it appends the starting one, built from the parent's latest state. It knows this from the `resume_subgraph_<node>` flag in the config, which is LangGraph4j's internal convention, so an upgrade could break it; the tests would show that.
+
+Rules for users: flatten, or give the subgraph the saver, keep `releaseThread` at its default and register its start. A subgraph that already finished runs again, with the same idempotency keys if the parent state is unchanged (reasoned, not tested).
+
+Limits:
+
+- The first node must be fixed: a conditional edge from `START` is not supported.
+- Defaults for state that only the subgraph declares must be given in `SubgraphStart`.
+- Not tested: nested subgraphs, compiled subgraphs as parallel branches, resume data passed to `GraphInput.resume`.
 
 ## Not covered
 
 - An instance caches every run it loads and never evicts; a long-lived worker needs release of that cache with the lease.
 - Events from other writers on the same run (trace or branch results) would make the saver's cached seq stale. Step 2.5 must append through the saver's owner.
-- Subgraph checkpoint release after a restart; a second pass of a loop stopped just before a subgraph.
+- Subgraph checkpoint release after a restart.
 - JSON serialisers, state size and performance.
