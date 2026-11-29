@@ -22,6 +22,8 @@ val app = graph.compile()
 
 Each run's state then holds the trace (`state.trace()`), and `TraceSteps.render` shows the path to any step. Flattened subgraphs are traced; compiled and nested subgraphs are rejected.
 
+The [user guide](docs/user-guide.md) covers setup, reading traces, idempotency keys, limitations and resume behaviour.
+
 ## Build
 
 Requires JDK 17.
@@ -34,4 +36,4 @@ Requires JDK 17.
 
 - `PostgresHistoryStore` is written but untested against a real database.
 - `trace-langgraph4j` is tested against LangGraph4j 1.9.10. It is not published. Every node must be traced for parents to be right.
-- No checkpoint saver, runner or ADK adapter yet.
+- A checkpoint saver over the event log and an ADK session service exist only as experiments under `spikes/`. There is no runner yet.
