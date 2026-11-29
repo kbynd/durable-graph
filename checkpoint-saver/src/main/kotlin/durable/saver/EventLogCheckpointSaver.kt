@@ -30,12 +30,21 @@ import java.util.concurrent.CompletableFuture
  */
 class SubgraphStart(val entry: String, val defaults: Map<String, Any> = emptyMap())
 
+/** A paused run goes on by itself [at] this time, with [update] applied to its state. */
+class Timer(val at: Instant, val update: Map<String, Any> = emptyMap())
+
 /**
  * What a new owner finds in a run's log. [finished] means the graph completed
- * and released the run. [wakeUpdate] is not null if the run was woken at its
- * [latest] checkpoint.
+ * and released the run. [wakeUpdate] is not null if the run was woken, by a
+ * caller or by its timer, at its [latest] checkpoint. [timer] is the one set at
+ * that checkpoint, if any.
  */
-class ClaimedRun(val latest: Checkpoint?, val finished: Boolean, val wakeUpdate: Map<String, Any>?)
+class ClaimedRun(
+    val latest: Checkpoint?,
+    val finished: Boolean,
+    val wakeUpdate: Map<String, Any>?,
+    val timer: Timer? = null,
+)
 
 /**
  * A LangGraph4j checkpoint saver whose only storage is the append-only event
@@ -73,6 +82,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         val checkpoints: LinkedList<Checkpoint>,
         /** Node results recorded since the last checkpoint, by idempotency key. */
         val results: MutableMap<String, Lazy<String>>,
+        /** Retries since the last checkpoint was saved or released, or the run was given up. */
+        var failures: Int,
     )
 
     private val runs = HashMap<String, Run>()
@@ -102,6 +113,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             latest = latest,
             finished = latest == null && folded.released.isNotEmpty(),
             wakeUpdate = latest?.let { folded.wakes[it.id()] }?.let { read(it.value) },
+            timer = latest?.let { folded.timers[it.id()] }?.let { Timer(it.at, read(it.update.value)) },
         )
     }
 
@@ -115,7 +127,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             }
             try {
                 val next = store.append(runId, folded.nextSeq, listOf(event))
-                runs[runId] = Run(next, folded.current, folded.results)
+                runs[runId] = Run(next, folded.current, folded.results, folded.failures)
                 return folded
             } catch (e: ConcurrencyException) {
                 // The old owner wrote in between: read again.
@@ -168,7 +180,47 @@ class EventLogCheckpointSaver<S : AgentState>(
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
         val folded = load(runId)
-        Run(folded.nextSeq, folded.current, folded.results)
+        Run(folded.nextSeq, folded.current, folded.results, folded.failures)
+    }
+
+    /*
+     * The methods below are for whoever claimed the run. They write only at the
+     * position this instance holds, and never read a run it has given up: that
+     * would let it write after a new owner.
+     */
+
+    private fun held(runId: String): Run =
+        runs[runId] ?: throw ConcurrencyException("run $runId: this saver no longer holds it")
+
+    private fun latestId(runId: String): String =
+        checkNotNull(held(runId).checkpoints.peek()) { "run $runId has no checkpoint" }.id()
+
+    /** Records when the held run, paused at its latest checkpoint, is to go on. */
+    @Synchronized
+    fun recordTimer(runId: String, timer: Timer) {
+        val data = serializer.writeDataAsString(timer.update)
+        val payload = "$TIMER_FORMAT\n${latestId(runId)}\n${timer.at}\n$data"
+        append(runId, NewEvent(Kind.TIMER_SET, payload = payload))
+    }
+
+    /** Records that the held run's timer fired, which wakes it with the timer's update. */
+    @Synchronized
+    fun recordTimerFired(runId: String, timer: Timer) {
+        val payload = "$WAKE_FORMAT\n${latestId(runId)}\n${serializer.writeDataAsString(timer.update)}"
+        append(runId, NewEvent(Kind.TIMER_FIRED, payload = payload))
+    }
+
+    /** Retries of the held run since it last got further, or null if this instance does not hold it. */
+    @Synchronized
+    fun failures(runId: String): Int? = runs[runId]?.failures
+
+    /** Records a failure of the held run. [retrying] counts it; otherwise the count starts again. */
+    @Synchronized
+    fun recordFailure(runId: String, retrying: Boolean, error: String) {
+        val run = held(runId)
+        val payload = "$FAILURE_FORMAT\n${if (retrying) RETRYING else GIVEN_UP}\n$error"
+        append(runId, NewEvent(Kind.RUN_FAILED, payload = payload))
+        run.failures = if (retrying) run.failures + 1 else 0
     }
 
     @Synchronized
@@ -204,6 +256,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             this.checkpoints.clear()
             this.checkpoints.addAll(checkpoints)
             results.clear()
+            failures = 0
         }
     }
 
@@ -353,9 +406,13 @@ class EventLogCheckpointSaver<S : AgentState>(
         val results: MutableMap<String, Lazy<String>>,
         /** The claim with the highest epoch. */
         val claim: Claim?,
-        /** Wake updates by checkpoint id. */
+        /** Wake updates by checkpoint id, from callers and from timers that fired. */
         val wakes: Map<String, Lazy<String>>,
+        val timers: Map<String, SetTimer>,
+        val failures: Int,
     )
+
+    private class SetTimer(val at: Instant, val update: Lazy<String>)
 
     private class Claim(val epoch: Long, val owner: String)
 
@@ -371,6 +428,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         val results = HashMap<String, Lazy<String>>()
         var claim: Claim? = null
         val wakes = HashMap<String, Lazy<String>>()
+        val timers = HashMap<String, SetTimer>()
+        var failures = 0
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
@@ -383,11 +442,13 @@ class EventLogCheckpointSaver<S : AgentState>(
                         current[i] = checkpoint
                     }
                     results.clear()
+                    failures = 0
                 }
                 Kind.CHECKPOINTS_RELEASED -> {
                     released.add(current)
                     current = LinkedList()
                     results.clear()
+                    failures = 0
                 }
                 Kind.NODE_RESULT -> {
                     val parts = parts(e, headsOnly, count = 3)
@@ -400,15 +461,27 @@ class EventLogCheckpointSaver<S : AgentState>(
                     val epoch = parts.fields[1].toLong()
                     if (epoch >= (claim?.epoch ?: epoch)) claim = Claim(epoch, parts.rest.value)
                 }
-                Kind.RUN_WOKEN -> {
+                Kind.RUN_WOKEN, Kind.TIMER_FIRED -> {
                     val parts = parts(e, headsOnly, count = 3)
                     check(parts.fields[0] == WAKE_FORMAT) { "run ${e.runId} #${e.seq}: unknown wake format ${parts.fields[0]}" }
                     wakes[parts.fields[1]] = parts.rest
                 }
+                Kind.TIMER_SET -> {
+                    val parts = parts(e, headsOnly, count = 4)
+                    check(parts.fields[0] == TIMER_FORMAT) { "run ${e.runId} #${e.seq}: unknown timer format ${parts.fields[0]}" }
+                    timers[parts.fields[1]] = SetTimer(Instant.parse(parts.fields[2]), parts.rest)
+                    // A node that interrupts again after a wake pauses anew: that wake is used up.
+                    wakes.remove(parts.fields[1])
+                }
+                Kind.RUN_FAILED -> {
+                    val parts = parts(e, headsOnly, count = 3)
+                    check(parts.fields[0] == FAILURE_FORMAT) { "run ${e.runId} #${e.seq}: unknown failure format ${parts.fields[0]}" }
+                    failures = if (parts.fields[1] == RETRYING) failures + 1 else 0
+                }
                 else -> Unit
             }
         }
-        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results, claim, wakes)
+        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results, claim, wakes, timers, failures)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -473,6 +546,10 @@ class EventLogCheckpointSaver<S : AgentState>(
         const val INPUT_FORMAT = "in1"
         const val CLAIM_FORMAT = "claim1"
         const val WAKE_FORMAT = "wake1"
+        const val TIMER_FORMAT = "timer1"
+        const val FAILURE_FORMAT = "fail1"
+        const val RETRYING = "retry"
+        const val GIVEN_UP = "final"
 
         const val CLAIM_ATTEMPTS = 20
 

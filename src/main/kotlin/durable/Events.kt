@@ -31,6 +31,10 @@ enum class Kind {
     RUN_CLAIMED,
     /** A paused run may go on from one checkpoint, with a state update. */
     RUN_WOKEN,
+    /** When a run paused at one checkpoint goes on by itself, and with what state update. */
+    TIMER_SET,
+    /** A node threw, and the run is to be retried or given up. */
+    RUN_FAILED,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */

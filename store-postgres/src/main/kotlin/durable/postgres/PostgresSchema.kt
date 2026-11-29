@@ -45,6 +45,11 @@ internal object PostgresSchema {
             """.trimIndent(),
             "CREATE INDEX durable_runs_due ON durable_runs (due_at) WHERE status IN ('RUNNABLE', 'RUNNING')",
         ),
+        // 4: sleeping runs are claimed when due, so the index of due runs must hold them.
+        listOf(
+            "DROP INDEX durable_runs_due",
+            "CREATE INDEX durable_runs_due ON durable_runs (due_at) WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING')",
+        ),
     )
 
     val version = migrations.size

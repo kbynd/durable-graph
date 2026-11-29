@@ -28,7 +28,11 @@ import org.bsc.langgraph4j.serializer.std.ObjectStreamStateSerializer
 import org.bsc.langgraph4j.state.AgentState
 import org.bsc.langgraph4j.state.Channel
 import org.bsc.langgraph4j.state.Channels
+import java.time.Clock
 import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
@@ -59,6 +63,10 @@ class Events : RunnerListener {
     }
     override fun abandoned(runId: String, cause: Throwable?) {
         abandoned.add(runId to cause)
+    }
+    val retrying = ConcurrentLinkedQueue<Pair<String, Duration>>()
+    override fun retrying(runId: String, delay: Duration, cause: Throwable) {
+        retrying.add(runId to delay)
     }
     val handedBack = ConcurrentLinkedQueue<Pair<String, String>>()
     override fun handedBack(runId: String, node: String) {
@@ -107,6 +115,9 @@ fun worker(
     subgraphs: Map<String, SubgraphStart> = emptyMap(),
     configure: (RunnableConfig.Builder) -> Unit = {},
     handBackDelay: Duration = Duration.ofMillis(50),
+    retry: RetryPolicy = RetryPolicy.NONE,
+    timers: TimerPolicy<AgentState>? = null,
+    clock: Clock = Clock.systemUTC(),
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs)
@@ -121,6 +132,9 @@ fun worker(
         listener = events,
         configure = configure,
         handBackDelay = handBackDelay,
+        retry = retry,
+        timers = timers,
+        clock = clock,
     )
     return Worker(saver, app, runner)
 }
@@ -147,6 +161,16 @@ fun HistoryStore.lastVisits(runId: String): List<String> {
 class Backend(val store: HistoryStore, val queue: RunQueue)
 
 fun memoryBackend() = Backend(InMemoryHistoryStore(), InMemoryRunQueue())
+
+/** A clock that moves only when a test moves it. */
+class ManualClock(@Volatile private var now: Instant = Instant.parse("2030-01-01T00:00:00Z")) : Clock() {
+    override fun instant(): Instant = now
+    override fun getZone(): ZoneId = ZoneOffset.UTC
+    override fun withZone(zone: ZoneId): Clock = this
+    fun advance(by: Duration) {
+        now += by
+    }
+}
 
 fun postgresBackend(url: String = TestPostgres.newDatabaseUrl()): Backend {
     val pool = HikariDataSource(
