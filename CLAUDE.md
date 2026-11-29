@@ -52,6 +52,7 @@ No linter is configured.
 - Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale. Node results are appended through the saver for the same reason.
+- Graph versions are not compared. `Runner` hands back a run whose saved next node its graph lacks, before claiming its log and again after; keep both checks. The lookup (`NodeLookup.kt`) sits in LangGraph4j's package.
 - A claim's epoch comes from the queue and only grows; `claim` refuses one older than the log holds, and claims subgraph logs too.
 - A runner never claims a run it is still executing, and calls `saver.forget` before removing it from that set.
 - Resume skips `interruptBefore`/`interruptAfter` in LangGraph4j 1.9.10, so `Runner` checks the latest checkpoint for a pause before resuming.
@@ -82,5 +83,5 @@ No linter is configured.
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
-- Phase 3: steps 3.1 to 3.3 done, with basic wake for 3.5 and a chaos test for 3.7. Left: timers and retries (3.4), signals beyond wake, graph version guard (3.6).
+- Phase 3: steps 3.1 to 3.3 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: timers and retries (3.4), signals beyond wake.
 - Open decision: how user data is deleted from an append-only log.

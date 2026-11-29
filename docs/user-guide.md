@@ -287,7 +287,7 @@ runner.submit("order-42", mapOf("orderId" to 42))   // from any process
 runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITING, DONE or FAILED
 ```
 
-- **One saver per runner**, and the graph compiled with it. Every runner on a queue must run the same graph.
+- **One saver per runner**, and the graph compiled with it. Runners on a queue may run [different versions of a graph](#changing-a-graph).
 - **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
 - **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
 
@@ -299,7 +299,8 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 | `lease` | 30 seconds | How long a silent worker keeps a run. Heartbeats are sent every third of it |
 | `pollEvery` | 500 ms | How often to look for work |
 | `maxAttempts` | 5 | Claims without finishing before a run is failed |
-| `listener` | none | Told when a run finishes or is abandoned, or polling fails. Set it to log errors |
+| `listener` | none | Told when a run finishes, is abandoned or is handed back, or polling fails. Set it to log errors |
+| `handBackDelay` | the lease | How long a run this graph cannot go on with is left before the next claim |
 | `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor |
 
 ### When a worker is lost
@@ -320,6 +321,29 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 
 There is no retry delay or schedule. For retries of one node, use LangGraph4j's retry policy.
 
+### Changing a graph
+
+Old and new versions of a graph can run side by side, as in a rolling deployment or a rollback. Nothing is versioned or rejected: a run **goes on at the next node saved in its checkpoint**, and a runner can take it if its graph has that node.
+
+| Change | A run part way through |
+| --- | --- |
+| Add, remove or rewire nodes away from its next node | Goes on, following the edges of the graph that runs it |
+| Insert a node just before its next node | Goes on at its next node. **The inserted node is skipped** for this run |
+| Remove or rename its next node | Handed back to a graph that has it |
+| Reduce the parallel group it is about to run to one branch | Handed back |
+| Add a branch to that group | Goes on, running the new graph's branches |
+
+A runner that cannot go on **hands the run back**: it stays `RUNNABLE`, `status(runId)?.error` names the missing node, the log is not touched, no attempt is counted, and an approval already given is kept. The listener's `handedBack` is told each time. A run that no deployed graph can take waits for ever, so watch for it.
+
+To keep changes compatible both ways:
+
+- **Remove or rename in two steps.** First deploy the new node alongside the old one and route new work to it. Remove the old node once no run is heading there. The queue has no query for that yet.
+- **Keep node names stable.** Idempotency keys are made from them.
+- **Change state by adding.** Read a new key with a default, since older runs lack it. Do not remove or retype a key that a deployed version reads, and keep your classes in state serialisation compatible. The runner does not check state: a state it cannot read fails the run.
+- **Interrupts follow the graph that runs the node.** While versions differ, a pause added in one does not apply in the other.
+
+Only the graph's own nodes are checked. A run whose next node is missing **inside a compiled subgraph** fails; `wake` it once a graph that has the node is running. Resuming without a runner, LangGraph4j throws `node with id: '…' doesn't exist!`.
+
 ### Pauses and approvals
 
 A run that LangGraph4j interrupts is left `WAITING`. Wake it, optionally with a state update:
@@ -335,7 +359,7 @@ runner.wake("order-42", mapOf("approved" to true))
 
 ### Not built yet
 
-Timers, scheduled retries, cancelling a run, refusing to resume against a changed graph, and removing finished runs from the queue. Deploy graph changes only when no run is part way through, or keep them compatible.
+Timers, scheduled retries, cancelling a run, and removing finished runs from the queue.
 
 ## Conversation context with ADK
 
@@ -384,5 +408,5 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 | `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph that is not [listed or has no saver](#compiled-subgraphs), or a run that never saved: start it with `GraphInput.args` |
 | `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)`. A runner handles this itself |
 | `the graph must be compiled with this runner's saver` | Pass the runner the same saver instance as `CompileConfig` |
-| A run stays `RUNNABLE` | No runner is started on this queue |
+| A run stays `RUNNABLE` | No runner is started on this queue, or none has [its next node](#changing-a-graph): see `status(runId)?.error` |
 | `reusing() needs the idempotency key` | Call `addTracing()` and set a thread id |

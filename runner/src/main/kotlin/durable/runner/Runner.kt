@@ -12,6 +12,7 @@ import org.bsc.langgraph4j.CompiledGraph
 import org.bsc.langgraph4j.GraphDefinition.END
 import org.bsc.langgraph4j.GraphInput
 import org.bsc.langgraph4j.RunnableConfig
+import org.bsc.langgraph4j.canGoTo
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import org.bsc.langgraph4j.state.AgentState
 import java.sql.SQLException
@@ -33,6 +34,12 @@ interface RunnerListener {
      */
     fun abandoned(runId: String, cause: Throwable?) {}
 
+    /**
+     * The run was left for another runner: it goes on at [node], which this
+     * runner's graph does not have.
+     */
+    fun handedBack(runId: String, node: String) {}
+
     /** Looking for work failed; the runner will look again. */
     fun pollFailed(cause: Throwable) {}
 }
@@ -43,7 +50,13 @@ interface RunnerListener {
  * runners, in any number of processes, on the same store and queue.
  *
  * **Setup.** [graph] must be compiled with [saver], and each runner needs a saver
- * of its own. Runners that share a queue must run the same graph.
+ * of its own.
+ *
+ * **Changed graphs.** Runners that share a queue may run different versions of a
+ * graph. A run goes on at the node saved in its checkpoint. A runner whose graph
+ * lacks that node leaves the run [RunStatus.RUNNABLE] for another, for
+ * [handBackDelay], and writes nothing to its log. Only the graph's own nodes are
+ * checked, not those inside compiled subgraphs.
  *
  * **Losing a run.** A runner that cannot heartbeat for a whole [lease], through
  * a long pause or a database fault, may find another has taken the run. The new
@@ -73,6 +86,8 @@ class Runner<S : AgentState>(
     private val listener: RunnerListener = object : RunnerListener {},
     /** Adds to the config each run executes with, such as a parallel node's executor. The thread id is the run id. */
     private val configure: (RunnableConfig.Builder) -> Unit = {},
+    /** How long a run this graph cannot go on with is kept from being claimed again. */
+    private val handBackDelay: Duration = lease,
 ) : AutoCloseable {
 
     private val inFlight = ConcurrentHashMap<String, Lease>()
@@ -88,6 +103,7 @@ class Runner<S : AgentState>(
         }
         require(concurrency > 0 && maxAttempts > 0) { "concurrency and maxAttempts must be positive" }
         require(lease.toMillis() >= 3) { "the lease is too short to heartbeat" }
+        require(!handBackDelay.isNegative) { "handBackDelay cannot be negative" }
         val beat = lease.toMillis() / 3
         heartbeats.scheduleWithFixedDelay(::heartbeat, beat, beat, TimeUnit.MILLISECONDS)
     }
@@ -172,7 +188,12 @@ class Runner<S : AgentState>(
         }
     }
 
-    private class Outcome(val status: RunStatus, val cause: Throwable? = null)
+    private class Outcome(val status: RunStatus, val cause: Throwable? = null, val missingNode: String? = null)
+
+    /** The outcome for a run whose next node this graph lacks, or null if it can go on. */
+    private fun cannotContinue(latest: Checkpoint?): Outcome? = latest?.nextNodeId()
+        ?.takeUnless { graph.canGoTo(it) }
+        ?.let { Outcome(RunStatus.RUNNABLE, missingNode = it) }
 
     private fun execute(held: Lease) {
         val runId = held.runId
@@ -191,13 +212,22 @@ class Runner<S : AgentState>(
                 outcome.cause == null -> "gave up after $maxAttempts claims that did not finish"
                 else -> describe(outcome.cause)
             }
+            val missing = outcome.missingNode
             val ours = try {
-                queue.finish(held, outcome.status, error)
+                if (missing == null) {
+                    queue.finish(held, outcome.status, error)
+                } else {
+                    queue.handBack(held, handBackDelay.toMillis(), storable("waiting for a runner whose graph has node $missing"))
+                }
             } catch (e: Exception) {
                 tell { abandoned(runId, e) }
                 return
             }
-            if (ours) tell { finished(runId, outcome.status, outcome.cause) } else tell { abandoned(runId, outcome.cause) }
+            when {
+                !ours -> tell { abandoned(runId, outcome.cause) }
+                missing != null -> tell { handedBack(runId, missing) }
+                else -> tell { finished(runId, outcome.status, outcome.cause) }
+            }
         } finally {
             // In this order: the run must not be claimed here again until the saver has let go of it.
             saver.forget(runId)
@@ -207,18 +237,24 @@ class Runner<S : AgentState>(
 
     private fun run(held: Lease): Outcome {
         if (held.attempt > maxAttempts) return Outcome(RunStatus.FAILED)
+        // Before claiming, so that a run this graph cannot go on with leaves its log alone.
+        cannotContinue(saver.get(config(held.runId)).orElse(null))?.let { return it }
+        saver.forget(held.runId)
         val claimed: ClaimedRun = saver.claim(held.runId, held.epoch, owner)
         val latest = claimed.latest
+        // Again: an old owner may have written in between.
+        cannotContinue(latest)?.let { return it }
         val input = when {
             claimed.finished -> return Outcome(RunStatus.DONE)
             latest == null -> GraphInput.args(saver.submittedInput(held.runId))
             claimed.wakeUpdate == null && pausesAt(latest) -> return Outcome(RunStatus.WAITING)
             else -> GraphInput.resume(claimed.wakeUpdate.orEmpty())
         }
-        val config = RunnableConfig.builder().also(configure).threadId(held.runId).build()
-        val result = graph.invokeSync(input, config)
+        val result = graph.invokeSync(input, config(held.runId))
         return Outcome(if (result.isInterruptionMetadata) RunStatus.WAITING else RunStatus.DONE)
     }
+
+    private fun config(runId: String) = RunnableConfig.builder().also(configure).threadId(runId).build()
 
     private fun pausesAt(checkpoint: Checkpoint): Boolean = checkpoint.nextNodeId() != END &&
         (checkpoint.nextNodeId() in graph.compileConfig.interruptsBefore() ||
@@ -230,9 +266,11 @@ class Runner<S : AgentState>(
     /** The innermost cause, made fit to store. */
     private fun describe(e: Throwable): String {
         val cause = generateSequence(e) { it.cause }.take(20).last()
-        // Encoding and decoding replaces unpaired surrogates.
-        return String(cause.toString().take(2000).toByteArray()).replace("\u0000", "")
+        return storable(cause.toString())
     }
+
+    /** Encoding and decoding replaces unpaired surrogates. */
+    private fun storable(text: String) = String(text.take(2000).toByteArray()).replace("\u0000", "")
 
     private fun tell(event: RunnerListener.() -> Unit) {
         runCatching { listener.event() }

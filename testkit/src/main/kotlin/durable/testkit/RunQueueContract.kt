@@ -68,6 +68,36 @@ abstract class RunQueueContract {
     }
 
     @Test
+    fun `a run handed back is claimed again only after the delay, and the claim is not counted`() {
+        val q = newQueue()
+        q.submit("r")
+        val first = q.claimOne("a")
+        assertTrue(q.handBack(first, 200, "not for me"))
+        val info = q.get("r")!!
+        assertEquals(listOf(RunStatus.RUNNABLE, null, 1L, 0, "not for me"), listOf(info.status, info.owner, info.epoch, info.attempts, info.error))
+        assertEquals(emptyList(), q.claim("b", LONG, 10))
+        assertFalse(q.heartbeat(first, LONG))
+        assertFalse(q.finish(first, RunStatus.DONE))
+        Thread.sleep(300)
+        val second = q.claimOne("b")
+        assertEquals(2L to 1, second.epoch to second.attempt)
+        assertNull(q.get("r")!!.error)
+    }
+
+    @Test
+    fun `handing back keeps the attempts counted before, and needs the lease`() {
+        val q = newQueue()
+        q.submit("r")
+        val old = q.claimAndExpire("a")
+        val new = q.claimOne("b")
+        assertFalse(q.handBack(old, 0, "late"))
+        assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+        assertTrue(q.handBack(new, 0, "not for me"))
+        assertEquals(1, q.get("r")!!.attempts)
+        assertFalse(q.handBack(new, 0, "twice"))
+    }
+
+    @Test
     fun `an earlier lease stops working even if the same owner claimed again`() {
         val q = newQueue()
         q.submit("r")

@@ -86,6 +86,19 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
         }
     }
 
+    override fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean {
+        requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = reason)))
+        return update(
+            "UPDATE durable_runs SET status = 'RUNNABLE', owner = NULL, attempts = ?, error = ?, " +
+                "due_at = clock_timestamp() + ? * INTERVAL '1 millisecond' $HELD",
+        ) {
+            setInt(1, lease.attempt - 1)
+            setString(2, reason)
+            setLong(3, delayMillis)
+            held(4, lease)
+        }
+    }
+
     override fun wake(runId: String): Boolean = update(
         "UPDATE durable_runs SET status = 'RUNNABLE', attempts = 0, error = NULL, due_at = clock_timestamp() " +
             "WHERE run_id = ? AND status IN ('WAITING', 'FAILED')",

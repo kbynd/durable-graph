@@ -58,6 +58,15 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
     }
 
     @Synchronized
+    override fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean {
+        requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = reason)))
+        val entry = held(lease) ?: return false
+        entry.info = entry.info.copy(status = RunStatus.RUNNABLE, owner = null, attempts = lease.attempt - 1, error = reason)
+        entry.dueAt = clock() + delayMillis
+        return true
+    }
+
+    @Synchronized
     override fun wake(runId: String): Boolean {
         val entry = runs[runId] ?: return false
         if (entry.info.status != RunStatus.WAITING && entry.info.status != RunStatus.FAILED) return false
