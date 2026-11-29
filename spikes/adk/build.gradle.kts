@@ -18,9 +18,6 @@ dependencies {
 
 kotlin {
     jvmToolchain(17)
-    // ADK 1.15.0 brings Kotlin 2.2 libraries (okhttp, stdlib), newer than this compiler reads.
-    // Acceptable in a spike; a published module needs a newer Kotlin instead.
-    compilerOptions.freeCompilerArgs.add("-Xskip-metadata-version-check")
 }
 
 tasks.test {
