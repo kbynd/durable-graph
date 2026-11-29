@@ -19,6 +19,8 @@ enum class Kind {
     CHECKPOINTS_RELEASED,
     /** An ADK session was created; the payload is its initial state. */
     SESSION_CREATED,
+    /** What a node returned, kept so a rerun before the next checkpoint can skip the work. */
+    NODE_RESULT,
     /** One ADK event of a session, as JSON. Compaction summaries use [CONTEXT_COMPACTED]. */
     SESSION_EVENT,
 }
