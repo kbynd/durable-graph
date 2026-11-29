@@ -38,10 +38,13 @@ data class CleanupReport(
  * part way is finished by a later one.
  *
  * [run] erases only what is no longer active: the log has had no event for the
- * retention period and, where a [queue] is given, its run is not runnable,
- * running or sleeping, nor waiting unless [Retention.includeWaiting]. A log that
- * is written to while it is being looked at is kept. A shared log is erased only
- * once the subject has no other conversation left.
+ * retention period and, where a [queue] is given, its run has no work pending: it
+ * is not runnable, running or sleeping, nor waiting unless
+ * [Retention.includeWaiting]. A conversation that is not in the queue, such as an
+ * ADK session, is also kept while any run of the same subject has work pending,
+ * since that run may need it. A log that is written to while it is being looked
+ * at is kept. A shared log is erased only once the subject has no other
+ * conversation left.
  *
  * Pass the [queue] whenever runs go through one: erasing a run removes it from
  * the queue, and without it paused work looks the same as finished work.
@@ -107,17 +110,26 @@ class Cleanup(
             conversations.hold(c.logId, now)
             return false
         }
-        val inUse = when (queue?.get(c.logId)?.status) {
-            RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING -> true
-            RunStatus.WAITING -> !retention.includeWaiting
-            RunStatus.DONE, RunStatus.FAILED, null -> false
-        }
+        val inUse = queue != null && queue.hasWorkFor(c)
         val stillNeeded = c.shared && conversations.of(c.subject).any { !it.shared }
         if (inUse || stillNeeded || !remove(c, position)) {
             conversations.hold(c.logId, now + recheck)
             return false
         }
         return true
+    }
+
+    /** Whether work is pending on [c], or, if it is no run of the queue's, on any run of its subject. */
+    private fun RunQueue.hasWorkFor(c: Conversation): Boolean {
+        val own = get(c.logId)?.status
+        if (own != null) return own.isPending()
+        return statuses(conversations.of(c.subject).map { it.logId }).values.any { it.isPending() }
+    }
+
+    private fun RunStatus.isPending() = when (this) {
+        RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING -> true
+        RunStatus.WAITING -> !retention.includeWaiting
+        RunStatus.DONE, RunStatus.FAILED -> false
     }
 
     /**

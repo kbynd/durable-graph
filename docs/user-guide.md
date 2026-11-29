@@ -463,11 +463,12 @@ A conversation is erased only if:
 
 - **it is quiet**: its log has had no event for the retention period, and
 - **no work is pending**: its run is not runnable, running or sleeping. A run waiting for `wake` is kept unless `includeWaiting = true`.
+- **for a session, or anything else not in the queue**: no run of the same subject has work pending either, since that run may need it. Other finished runs are erased as usual.
 
 ADK user state is erased after the user's last conversation. Data can outlive its period by up to the time between runs.
 
 - **Always pass the queue** if runs go through one. Without it, paused work looks finished.
-- A session and a graph run are judged **separately**. A session that a long-sleeping run still needs can age out, so make the period longer than your longest pause.
+- A session is protected by a run only if **both are recorded under the same subject**. Give `submit` the subject that the session service derives. A run submitted just as an old session is being erased does not save it.
 
 ### What erasing does not reach
 

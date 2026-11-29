@@ -139,6 +139,18 @@ abstract class RunQueueContract {
     }
 
     @Test
+    fun `the statuses of many runs are read at once, leaving out unknown ones`() {
+        val q = newQueue()
+        listOf("a", "b_%", "c").forEach { q.submit(it) }
+        q.finish(q.claim("w", LONG, 1, setOf("b_%", "c")).single(), RunStatus.DONE)
+        assertEquals(
+            mapOf("a" to RunStatus.DONE, "b_%" to RunStatus.RUNNABLE),
+            q.statuses(listOf("a", "b_%", "unknown", "a")),
+        )
+        assertEquals(emptyMap(), q.statuses(emptyList()))
+    }
+
+    @Test
     fun `an earlier lease stops working even if the same owner claimed again`() {
         val q = newQueue()
         q.submit("r")

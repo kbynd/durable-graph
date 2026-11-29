@@ -69,6 +69,10 @@ interface RunQueue {
 
     fun get(runId: String): RunInfo?
 
+    /** The status of each of [runIds] that the queue has. */
+    fun statuses(runIds: Collection<String>): Map<String, RunStatus> =
+        runIds.mapNotNull { id -> get(id)?.let { id to it.status } }.toMap()
+
     /** Forgets a run, whatever its status: a worker that has it can no longer finish it. False if unknown. */
     fun remove(runId: String): Boolean
 }

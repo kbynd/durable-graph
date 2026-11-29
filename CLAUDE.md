@@ -44,7 +44,7 @@ No linter is configured.
 ### Invariants
 
 - Events are never edited; erasure removes a whole log with its subgraph logs and leaves a hashed mark. Every append checks the mark under a lock on the log's family, so an erasure cannot be overtaken.
-- Retention is the deployment's: no period is built in, and `Cleanup` erases by age only what is quiet in the log, not pending in the queue, and unchanged since it looked (`erase(ifNextSeq)`). It removes the log first and the registry record last.
+- Retention is the deployment's: no period is built in, and `Cleanup` erases by age only what is quiet in the log, not pending in the queue, and unchanged since it looked (`erase(ifNextSeq)`). A log not in the queue is also kept while its subject has pending runs. It removes the log first and the registry record last.
 - Record an owner before writing a conversation's first event.
 - Seqs are contiguous from 0 per run. `InMemoryHistoryStore.read` relies on this (`fromSeq` is a list index).
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).

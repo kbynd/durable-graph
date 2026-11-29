@@ -113,6 +113,15 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
         }
     }
 
+    override fun statuses(runIds: Collection<String>): Map<String, RunStatus> = ds.connection.use { c ->
+        c.prepareStatement("SELECT run_id, status FROM durable_runs WHERE run_id = ANY (?)").use { ps ->
+            ps.setArray(1, c.createArrayOf("text", runIds.toTypedArray()))
+            ps.executeQuery().use { rs ->
+                generateSequence { if (rs.next()) rs.getString(1) to RunStatus.valueOf(rs.getString(2)) else null }.toMap()
+            }
+        }
+    }
+
     override fun remove(runId: String): Boolean =
         update("DELETE FROM durable_runs WHERE run_id = ?") { setString(1, runId) }
 

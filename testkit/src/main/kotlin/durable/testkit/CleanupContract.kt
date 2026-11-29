@@ -136,6 +136,56 @@ abstract class CleanupContract {
         assertEquals(setOf("RUNNING", "SLEEPING", "RUNNABLE"), kept())
     }
 
+    /** A session, which is in no queue, beside a run of the same subject left in [status]. */
+    private fun sessionBeside(status: RunStatus) {
+        start("session")
+        queued("run", status)
+        later(40)
+    }
+
+    @Test
+    fun `a session is kept while a run of its subject has work pending`() {
+        for (status in listOf(RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING, RunStatus.WAITING)) {
+            val session = "session-$status"
+            val owner = Subject.anonymous(status.name)
+            start(session, owner)
+            queued("run-$status", status)
+            b.registry.remove("run-$status")
+            b.registry.register("run-$status", owner, clock.instant())
+        }
+        later(40)
+        val report = cleanup().run()
+        assertEquals(0 to 8, report.erased to report.kept)
+        assertEquals(8, kept().size)
+        // Waiting runs no longer count once they may be erased themselves.
+        later(1)
+        assertEquals(2, cleanup(thirtyDays.copy(includeWaiting = true)).run().erased)
+        assertFalse("session-WAITING" in kept())
+        assertTrue("session-SLEEPING" in kept())
+    }
+
+    @Test
+    fun `a session goes once its subject's run has ended`() {
+        sessionBeside(RunStatus.SLEEPING)
+        assertEquals(0, cleanup().run().erased)
+        assertTrue(b.queue.wake("run"))
+        b.queue.finish(b.queue.claim("w", 3_600_000, 10).single(), RunStatus.DONE)
+        later(1)
+        assertEquals(2, cleanup().run().erased)
+        assertEquals(emptySet(), kept())
+    }
+
+    @Test
+    fun `pending work keeps no other run, and no other subject's session`() {
+        sessionBeside(RunStatus.SLEEPING)
+        queued("finished", RunStatus.DONE)
+        start("someone else's", ann)
+        start("same id, other kind", Subject.known(visitor.id))
+        later(40)
+        assertEquals(3, cleanup(Retention(DAY, DAY)).run().erased)
+        assertEquals(setOf("session", "run"), kept())
+    }
+
     @Test
     fun `a conversation written to while it is looked at is kept`() {
         start("v")
