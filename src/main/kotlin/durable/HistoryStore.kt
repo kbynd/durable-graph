@@ -33,6 +33,15 @@ interface RunCatalog {
     fun runIds(prefix: String): List<String>
 }
 
+/** A store that can read events without transferring their whole payloads. */
+interface HeadReading {
+    /**
+     * Every event of a run, oldest first, each with at most the first
+     * [headLength] code points of its payload.
+     */
+    fun readHeads(runId: String, headLength: Int): List<WorkflowEvent>
+}
+
 /**
  * Appends at wherever the log has got to, trying again if another writer gets
  * there first. Only for events that are correct whatever came before them: a

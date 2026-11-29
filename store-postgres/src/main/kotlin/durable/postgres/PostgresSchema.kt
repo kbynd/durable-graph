@@ -40,6 +40,8 @@ internal object PostgresSchema {
     fun migrate(ds: DataSource, upTo: Int = version) = ds.connection.use { c ->
         c.transaction {
             c.createStatement().use { st ->
+                val encoding = st.executeQuery("SHOW server_encoding").use { rs -> rs.next(); rs.getString(1) }
+                check(encoding == "UTF8") { "The database encoding is $encoding; it must be UTF8" }
                 st.execute("SELECT pg_advisory_xact_lock($LOCK)")
                 st.execute("CREATE TABLE IF NOT EXISTS durable_migrations (version INT PRIMARY KEY)")
                 val applied = st.executeQuery("SELECT COALESCE(MAX(version), 0) FROM durable_migrations")
