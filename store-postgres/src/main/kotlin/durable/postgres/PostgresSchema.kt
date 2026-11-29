@@ -1,0 +1,71 @@
+package durable.postgres
+
+import java.sql.Connection
+import javax.sql.DataSource
+
+/**
+ * Brings a database up to the current schema. Safe to call at every start, and
+ * from several processes at once. Migrations are only ever added: never change
+ * one that has been released.
+ */
+internal object PostgresSchema {
+    private val migrations: List<List<String>> = listOf(
+        // 1: the event log. IF NOT EXISTS adopts a table made before migrations were recorded.
+        listOf(
+            """
+            CREATE TABLE IF NOT EXISTS workflow_events (
+                run_id         TEXT    NOT NULL,
+                seq            BIGINT  NOT NULL,
+                kind           TEXT    NOT NULL,
+                node           TEXT,
+                parents        TEXT    NOT NULL DEFAULT '',
+                payload        TEXT,
+                conversational BOOLEAN NOT NULL DEFAULT FALSE,
+                schema_version INT     NOT NULL,
+                ts_millis      BIGINT  NOT NULL,
+                PRIMARY KEY (run_id, seq)
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS workflow_events_kind ON workflow_events (run_id, kind, seq DESC)",
+        ),
+        // 2: listing runs by prefix, which the primary key cannot serve under most collations.
+        listOf("CREATE INDEX workflow_events_run_prefix ON workflow_events (run_id text_pattern_ops)"),
+    )
+
+    val version = migrations.size
+
+    /** Arbitrary, but fixed: the advisory lock that serialises migrating processes. */
+    private const val LOCK = 7_266_110_914L
+
+    fun migrate(ds: DataSource, upTo: Int = version) = ds.connection.use { c ->
+        c.transaction {
+            c.createStatement().use { st ->
+                st.execute("SELECT pg_advisory_xact_lock($LOCK)")
+                st.execute("CREATE TABLE IF NOT EXISTS durable_migrations (version INT PRIMARY KEY)")
+                val applied = st.executeQuery("SELECT COALESCE(MAX(version), 0) FROM durable_migrations")
+                    .use { rs -> rs.next(); rs.getInt(1) }
+                check(applied <= version) {
+                    "The database is at schema version $applied, newer than this library's $version"
+                }
+                for (v in applied + 1..upTo) {
+                    migrations[v - 1].forEach { st.execute(it) }
+                    st.execute("INSERT INTO durable_migrations (version) VALUES ($v)")
+                }
+            }
+        }
+    }
+}
+
+/** Commits [work], or rolls it back, and leaves the connection as it was found. */
+internal fun <T> Connection.transaction(work: () -> T): T {
+    val before = autoCommit
+    autoCommit = false
+    try {
+        return work().also { commit() }
+    } catch (e: Throwable) {
+        runCatching { rollback() }.onFailure { e.addSuppressed(it) }
+        throw e
+    } finally {
+        runCatching { autoCommit = before }
+    }
+}
