@@ -21,6 +21,7 @@ Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.
 ./gradlew :spikes:langgraph4j:test
 ./gradlew :spikes:adk:test
 ./gradlew :checkpoint-saver:benchmark                             # report, no pass/fail
+DURABLE_MODEL=ollama ./gradlew :model-tests:test                  # real model, opt-in: model-tests/README.md
 ```
 
 No linter is configured.

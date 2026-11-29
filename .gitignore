@@ -4,3 +4,8 @@ bin/
 .kotlin/
 .idea/
 *.class
+
+# API keys, and links to them, must never be committed.
+*-Key
+*.key
+key-for-adk
