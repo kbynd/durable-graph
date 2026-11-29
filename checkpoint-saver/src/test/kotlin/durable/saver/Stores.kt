@@ -43,3 +43,11 @@ class InMemoryResultReuseTest : ResultReuseContract() {
 class PostgresResultReuseTest : ResultReuseContract() {
     override fun newStore() = postgresStore()
 }
+
+class InMemoryLazyHydrationTest : LazyHydrationContract() {
+    override fun newStore(): HistoryStore = InMemoryHistoryStore()
+}
+
+class PostgresLazyHydrationTest : LazyHydrationContract() {
+    override fun newStore() = postgresStore()
+}

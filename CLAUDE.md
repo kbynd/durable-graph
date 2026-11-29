@@ -53,6 +53,7 @@ No linter is configured.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale. Node results are appended through the saver for the same reason.
 - Node results count only until the next checkpoint save or release; the fold and the saver's cache must both clear them.
 - A subgraph's checkpoints are released *before* the parent's next checkpoint is appended, so a crash between them reruns the subgraph and never resumes a finished pass.
+- Checkpoint states are lazy (`LazyState`) and the saver loads event heads (`HeadReading`): nothing on the resume or release path may touch an older checkpoint's state.
 - Released Postgres migrations are never edited; add one to `PostgresSchema`. Stores refuse NUL and unpaired surrogates (`requireStorable`).
 - `Event.fromJson` reads ADK's removed-state marker back as a string; a session service must turn it into `State.REMOVED`.
 - ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
@@ -75,6 +76,6 @@ No linter is configured.
 
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
-- Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Known cost: resume decodes every past checkpoint.
+- Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
 - Phase 3 (runner) not started: one process per run until then.
 - Open decision: how user data is deleted from an append-only log.

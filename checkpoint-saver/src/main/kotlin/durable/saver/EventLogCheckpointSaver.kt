@@ -1,5 +1,6 @@
 package durable.saver
 
+import durable.HeadReading
 import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
@@ -39,6 +40,10 @@ class SubgraphStart(val entry: String, val defaults: Map<String, Any> = emptyMap
  * afresh. An instance keeps what it has read in memory until then, or until
  * LangGraph4j releases the run.
  *
+ * **Reading.** A checkpoint's state is decoded only when it is used, so a resume
+ * decodes one of them however long the run. With a store that is [HeadReading],
+ * as both stores here are, only that one state is transferred too.
+ *
  * Until the new owner of a run has written something, an old one can still
  * write. Closing that gap needs a claim event, which a runner must add.
  *
@@ -59,7 +64,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         /** Newest first, as LangGraph4j expects. */
         val checkpoints: LinkedList<Checkpoint>,
         /** Node results recorded since the last checkpoint, by idempotency key. */
-        val results: MutableMap<String, String>,
+        val results: MutableMap<String, Lazy<String>>,
     )
 
     private val runs = HashMap<String, Run>()
@@ -72,9 +77,8 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
-        val events = store.read(runId)
-        val folded = fold(events)
-        Run(events.lastOrNull()?.let { it.seq + 1 } ?: 0, folded.current, folded.results)
+        val folded = load(runId)
+        Run(folded.nextSeq, folded.current, folded.results)
     }
 
     @Synchronized
@@ -143,7 +147,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             if (!config.metadata(SubGraphNodeAction.resumeSubGraphId(nodeId)).isPresent) continue
             val suffix = subgraphRunId("", nodeId)
             if (!runId.endsWith(suffix)) continue
-            val parent = fold(store.read(runId.removeSuffix(suffix))).current.firstOrNull() ?: continue
+            val parent = load(runId.removeSuffix(suffix)).current.firstOrNull() ?: continue
             if (parent.nextNodeId() != nodeId) continue
             val checkpoint = Checkpoint.builder()
                 .nodeId(GraphDefinition.START)
@@ -170,7 +174,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         }
         // The run is finished, so there is nothing left to own.
         runs.remove(runId)
-        val released = fold(store.read(runId)).released
+        val released = load(runId).released
         return BaseCheckpointSaver.Tag(runId, released.size, released.lastOrNull().orEmpty())
     }
 
@@ -183,7 +187,7 @@ class EventLogCheckpointSaver<S : AgentState>(
     /** Released generations are numbered from 1; a null version means the latest. */
     override fun tag(config: RunnableConfig, version: Int?): Optional<BaseCheckpointSaver.Tag> {
         val runId = threadId(config)
-        val released = fold(store.read(runId)).released
+        val released = load(runId).released
         val v = version ?: released.size
         return Optional.ofNullable(released.getOrNull(v - 1)?.let { BaseCheckpointSaver.Tag(runId, v, it) })
     }
@@ -212,7 +216,7 @@ class EventLogCheckpointSaver<S : AgentState>(
                 IllegalStateException("reusing() needs the idempotency key: call addTracing() and set a thread id")
             }
             val runId = threadId(config)
-            val recorded = synchronized(this) { run(runId).results[key] }
+            val recorded = synchronized(this) { run(runId).results[key] }?.value
             if (recorded != null) {
                 CompletableFuture.completedFuture(serializer.readDataFromString(recorded).data())
             } else {
@@ -239,24 +243,30 @@ class EventLogCheckpointSaver<S : AgentState>(
         require('\n' !in key) { "idempotency keys must not contain newlines" }
         val data = serializer.writeDataAsString(update)
         append(runId, NewEvent(Kind.NODE_RESULT, payload = "$RESULT_FORMAT\n$key\n$data"))
-        run(runId).results[key] = data
+        run(runId).results[key] = lazyOf(data)
     }
 
     private class Folded(
+        val nextSeq: Long,
         val current: LinkedList<Checkpoint>,
         val released: List<List<Checkpoint>>,
-        val results: MutableMap<String, String>,
+        val results: MutableMap<String, Lazy<String>>,
+    )
+
+    private fun load(runId: String): Folded = fold(
+        if (store is HeadReading) store.readHeads(runId, HEAD_LENGTH) else store.read(runId),
+        headsOnly = store is HeadReading,
     )
 
     /** The hydrator: what a run can resume from is a fold over its events. */
-    private fun fold(events: List<WorkflowEvent>): Folded {
+    private fun fold(events: List<WorkflowEvent>, headsOnly: Boolean): Folded {
         var current = LinkedList<Checkpoint>()
         val released = mutableListOf<List<Checkpoint>>()
-        val results = HashMap<String, String>()
+        val results = HashMap<String, Lazy<String>>()
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
-                    val (checkpoint, replaces) = decode(e)
+                    val (checkpoint, replaces) = decode(e, headsOnly)
                     if (replaces == null) {
                         current.addFirst(checkpoint)
                     } else {
@@ -272,15 +282,42 @@ class EventLogCheckpointSaver<S : AgentState>(
                     results.clear()
                 }
                 Kind.NODE_RESULT -> {
-                    val (format, key, data) = e.payload!!.split("\n", limit = 3)
-                    check(format == RESULT_FORMAT) { "run ${e.runId} #${e.seq}: unknown node result format $format" }
-                    results[key] = data
+                    val parts = parts(e, headsOnly, count = 3)
+                    check(parts.fields[0] == RESULT_FORMAT) { "run ${e.runId} #${e.seq}: unknown node result format ${parts.fields[0]}" }
+                    results[parts.fields[1]] = parts.rest
                 }
                 else -> Unit
             }
         }
-        return Folded(current, released, results)
+        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results)
     }
+
+    /** A payload's leading lines, and its last part, which is read only when needed. */
+    private class Parts(val fields: List<String>, val rest: Lazy<String>)
+
+    /**
+     * Splits a payload of [count] newline separated parts. A head that was cut
+     * before its last part began is replaced by the whole payload.
+     */
+    private fun parts(e: WorkflowEvent, headsOnly: Boolean, count: Int): Parts {
+        var payload = e.payload!!
+        // A payload shorter than a head is all there.
+        var cut = headsOnly && payload.codePointCount(0, payload.length) >= HEAD_LENGTH
+        var split = payload.split("\n", limit = count)
+        if (cut && split.size < count) {
+            payload = payload(e.runId, e.seq)
+            split = payload.split("\n", limit = count)
+            cut = false
+        }
+        if (split.size < count) return Parts(split + List(count - split.size) { "" }, lazyOf(""))
+        if (!cut) return Parts(split, lazyOf(split.last()))
+        val runId = e.runId
+        val seq = e.seq
+        return Parts(split, lazy { payload(runId, seq).split("\n", limit = count).last() })
+    }
+
+    /** Events never change, so reading one again does not move this instance's position. */
+    private fun payload(runId: String, seq: Long): String = store.read(runId, seq, 1).single().payload!!
 
     // Header lines, then the state exactly as the graph's serializer writes it.
     private fun encode(c: Checkpoint, replaces: String?): String {
@@ -289,21 +326,33 @@ class EventLogCheckpointSaver<S : AgentState>(
         return (header + serializer.writeDataAsString(c.state())).joinToString("\n")
     }
 
-    private fun decode(e: WorkflowEvent): Pair<Checkpoint, String?> {
-        val p = e.payload!!.split("\n", limit = 7)
+    private fun decode(e: WorkflowEvent, headsOnly: Boolean): Pair<Checkpoint, String?> {
+        val parts = parts(e, headsOnly, count = 7)
+        val p = parts.fields
         check(p[0] == CHECKPOINT_FORMAT) { "run ${e.runId} #${e.seq}: unknown checkpoint format ${p[0]}" }
         val checkpoint = Checkpoint.builder()
             .id(p[1])
             .nodeId(p[3])
             .nextNodeId(p[4])
             .savedAt(Instant.parse(p[5]))
-            .state(serializer.readDataFromString(p[6]).data())
+            .state(state(e.runId, e.seq, parts.rest))
             .build()
         return checkpoint to p[2].ifEmpty { null }
+    }
+
+    private fun state(runId: String, seq: Long, data: Lazy<String>) = LazyState {
+        try {
+            serializer.readDataFromString(data.value).data()
+        } catch (e: Exception) {
+            throw IllegalStateException("run $runId #$seq: cannot read the saved state", e)
+        }
     }
 
     private companion object {
         const val CHECKPOINT_FORMAT = "cp1"
         const val RESULT_FORMAT = "res1"
+
+        /** Enough for a checkpoint's header lines unless node names are very long. */
+        const val HEAD_LENGTH = 300
     }
 }

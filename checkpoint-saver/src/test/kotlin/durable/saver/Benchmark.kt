@@ -57,7 +57,10 @@ fun main() {
         }
         val grown = bytes() - before
         val resumes = executor.invokeAll(
-            ids.map { id -> Callable { measureNanoTime { check(saver(store).get(config(id)).isPresent) } / 1e6 } },
+            ids.map { id ->
+                // Reading the state is part of a resume: it is decoded only when used.
+                Callable { measureNanoTime { check(saver(store).get(config(id)).get().state()["text"] != null) } / 1e6 }
+            },
         ).map { it.get() }.sorted()
         executor.shutdown()
         if (report) {

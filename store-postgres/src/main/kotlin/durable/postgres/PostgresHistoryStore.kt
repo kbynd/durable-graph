@@ -1,6 +1,7 @@
 package durable.postgres
 
 import durable.ConcurrencyException
+import durable.HeadReading
 import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
@@ -23,7 +24,7 @@ import javax.sql.DataSource
 class PostgresHistoryStore(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
-) : HistoryStore, RunCatalog {
+) : HistoryStore, RunCatalog, HeadReading {
 
     /** Creates or upgrades the tables. Safe to call at every start. */
     fun migrate() {
@@ -101,6 +102,19 @@ class PostgresHistoryStore(
                 ps.setString(1, runId)
                 ps.setLong(2, fromSeq)
                 ps.setInt(3, limit)
+                ps.executeQuery().use { rs -> generateSequence { if (rs.next()) row(rs) else null }.toList() }
+            }
+        }
+
+    /** In a UTF-8 database, which [migrate] insists on, `LEFT` counts code points. */
+    override fun readHeads(runId: String, headLength: Int): List<WorkflowEvent> =
+        ds.connection.use { c ->
+            c.prepareStatement(
+                "SELECT run_id, seq, kind, node, parents, LEFT(payload, ?) AS payload, conversational, " +
+                    "schema_version, ts_millis FROM workflow_events WHERE run_id = ? ORDER BY seq",
+            ).use { ps ->
+                ps.setInt(1, headLength)
+                ps.setString(2, runId)
                 ps.executeQuery().use { rs -> generateSequence { if (rs.next()) row(rs) else null }.toList() }
             }
         }

@@ -220,7 +220,7 @@ app.invoke(GraphInput.args(emptyMap()), config)
 
 - **The thread id is the run id.** Give each run its own.
 - **Use one serializer** for the graph and the saver.
-- `migrate()` is safe to call at every start.
+- `migrate()` is safe to call at every start. The database encoding must be UTF8.
 - Nothing is ever updated or deleted. A finished run's history stays in the database.
 - Pass the store a pooled `DataSource`: it opens a connection for each operation.
 
@@ -265,7 +265,7 @@ The saver reads a run once and then writes only where it left off. If another pr
 
 ### Cost
 
-Each checkpoint stores the whole state, and resuming reads every past checkpoint of the run. Log size and resume time grow with state size times number of steps: see the [measurements](../checkpoint-saver/README.md). Keep large data outside the state.
+Each checkpoint stores the whole state, so the log grows with state size times number of steps. A resume reads only the newest state, plus a few hundred bytes for each earlier event, so its time grows slowly with the number of steps. Reading a run's history reads every state. See the [measurements](../checkpoint-saver/README.md). Keep large data outside the state.
 
 ## Conversation context with ADK
 

@@ -1,6 +1,7 @@
 package durable.testkit
 
 import durable.ConcurrencyException
+import durable.HeadReading
 import durable.HistoryStore
 import durable.Kind
 import durable.NewEvent
@@ -139,6 +140,27 @@ abstract class HistoryStoreContract {
         assertEquals(listOf("a_3"), catalog.runIds("a_"))
         assertEquals(listOf("a%4"), catalog.runIds("a%"))
         assertEquals(5, catalog.runIds("").size)
+    }
+
+    @Test
+    fun `heads are the same events with their payloads cut short`() {
+        val heads = store as? HeadReading ?: return
+        val long = "é🚀x".repeat(500)
+        store.append(
+            "r", 0,
+            listOf(
+                NewEvent(Kind.NODE_COMPLETED, node = "n", parents = listOf(0), payload = long, conversational = true),
+                NewEvent(Kind.SIGNAL),
+                NewEvent(Kind.SIGNAL, payload = "short"),
+            ),
+        )
+
+        val read = heads.readHeads("r", 7)
+
+        val whole = store.read("r")
+        // Length counts code points, so an emoji is never cut in half.
+        assertEquals(whole.map { it.copy(payload = it.payload?.let { p -> p.substring(0, p.offsetByCodePoints(0, minOf(7, p.codePointCount(0, p.length)))) }) }, read)
+        assertEquals(emptyList(), heads.readHeads("none", 7))
     }
 
     private fun <T> race(writers: Int, work: (Int) -> T): List<T> {

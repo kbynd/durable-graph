@@ -86,6 +86,17 @@ class PostgresHistoryStoreTest {
     }
 
     @Test
+    fun `a database that is not UTF-8 is refused`() {
+        // SQL_ASCII counts bytes where heads must count characters.
+        execute("CREATE DATABASE ascii ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+        // The URL carries the user to connect as, so change only the database in it.
+        val url = TestPostgres.newDatabaseUrl().replace(Regex("/durable_\\d+"), "/ascii")
+        val ascii = PostgresHistoryStore(TestPostgres.dataSource(url))
+
+        assertContains(assertFailsWith<IllegalStateException> { ascii.migrate() }.message!!, "UTF8")
+    }
+
+    @Test
     fun `an event from a newer library is refused with a clear message`() {
         store.migrate()
         store.append("r", 0, listOf(NewEvent(Kind.SIGNAL), NewEvent(Kind.SIGNAL)))
