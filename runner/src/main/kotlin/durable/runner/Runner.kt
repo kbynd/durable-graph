@@ -155,7 +155,9 @@ class Runner<S : AgentState>(
         val free = concurrency - inFlight.size
         if (closed || free <= 0) return 0
         // A run still executing here must not be claimed again: the two would share the saver's position.
-        val leases = queue.claim(owner, lease.toMillis(), free, inFlight.keys.toSet())
+        // Copied by iterating: Kotlin's toSet() reads the size first, and workers remove runs meanwhile.
+        val running = HashSet(inFlight.keys)
+        val leases = queue.claim(owner, lease.toMillis(), free, running)
         leases.forEach { claimed ->
             inFlight[claimed.runId] = claimed
             workers.execute { execute(claimed) }

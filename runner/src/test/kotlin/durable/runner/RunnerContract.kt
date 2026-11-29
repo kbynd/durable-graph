@@ -457,6 +457,21 @@ abstract class RunnerContract {
 
 class InMemoryRunnerTest : RunnerContract() {
     override fun newBackend() = memoryBackend()
+
+    /** Only in memory: runs must end quickly enough to end while [Runner.poll] is looking at them. */
+    @Test
+    fun `polling is safe while runs are ending`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it) }
+        try {
+            repeat(3_000) {
+                w.runner.submit("r$it")
+                while (b.queue.status("r$it") != RunStatus.DONE) w.runner.poll()
+            }
+        } finally {
+            w.runner.close(Duration.ofSeconds(5))
+        }
+    }
 }
 
 class PostgresRunnerTest : RunnerContract() {
