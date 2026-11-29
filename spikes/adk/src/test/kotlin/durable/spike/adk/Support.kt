@@ -24,8 +24,6 @@ const val USER = "user"
 fun content(role: String, text: String): Content =
     Content.builder().role(role).parts(listOf(Part.fromText(text))).build()
 
-fun Content.text(): String = parts().orElse(emptyList()).joinToString("") { it.text().orElse("") }
-
 /** A model that answers from a script, and remembers what it was asked. No network. */
 class ScriptedLlm(
     private val promptTokens: Int? = null,
@@ -35,7 +33,7 @@ class ScriptedLlm(
     val requests = mutableListOf<List<String>>()
 
     override fun generateContent(llmRequest: LlmRequest, stream: Boolean): Flowable<LlmResponse> {
-        requests += llmRequest.contents().map { it.text() }
+        requests += llmRequest.contents().map { it.text().orEmpty() }
         val response = LlmResponse.builder().content(content("model", reply(requests.size)))
         promptTokens?.let {
             response.usageMetadata(GenerateContentResponseUsageMetadata.builder().promptTokenCount(it).build())

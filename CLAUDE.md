@@ -47,7 +47,7 @@ No linter is configured.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale.
 - `Event.fromJson` reads ADK's removed-state marker back as a string; a session service must turn it into `State.REMOVED`.
-- ADK needs a newer Kotlin than 2.0.21; only the spike gets away with `-Xskip-metadata-version-check`.
+- ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
