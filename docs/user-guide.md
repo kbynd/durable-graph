@@ -261,6 +261,8 @@ On its own this does not make two processes safe on one run: until the new one w
 
 ### Behaviour of LangGraph4j to design for
 
+- **Threads.** Without an `emitterExecutor` in the `RunnableConfig`, 1.9.10 starts a thread pool for each invocation, and its threads linger for a minute. If you invoke many runs yourself, pass one shared pool: `RunnableConfig.builder().emitterExecutor(pool)`. The runner does this for you.
+
 - If a run stops while one parallel branch is working, every branch runs again unless wrapped in `reusing`.
 - Nodes can repeat. Use the idempotency key for side effects.
 - It does not pause after the last node of a subgraph, even if asked to.
@@ -284,7 +286,7 @@ val runner = Runner(app, saver, store, queue)
 runner.start()
 
 runner.submit("order-42", mapOf("orderId" to 42))   // from any process
-runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITING, DONE or FAILED
+runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITING, SLEEPING, DONE or FAILED
 ```
 
 - **One saver per runner**, and the graph compiled with it. Runners on a queue may run [different versions of a graph](#changing-a-graph).
@@ -299,7 +301,10 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 | `lease` | 30 seconds | How long a silent worker keeps a run. Heartbeats are sent every third of it |
 | `pollEvery` | 500 ms | How often to look for work |
 | `maxAttempts` | 5 | Claims without finishing before a run is failed |
-| `listener` | none | Told when a run finishes, is abandoned or is handed back, or polling fails. Set it to log errors |
+| `listener` | none | Told when a run finishes, is to be retried, is abandoned or is handed back, or polling fails. Set it to log errors |
+| `retry` | none | Whether and when to [retry a node that threw](#retries) |
+| `timers` | none | Which pauses end [by themselves](#timers), and when |
+| `clock` | system UTC | What timers are compared with |
 | `handBackDelay` | the lease | How long a run this graph cannot go on with is left before the next claim |
 | `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor |
 
@@ -315,11 +320,31 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 
 | What happened | What the runner does |
 | --- | --- |
-| A node threw | Marks the run `FAILED`, with the cause in `status(runId)?.error`. `wake(runId)` retries from the last checkpoint |
+| A node threw | [Retries](#retries) if the policy says so. Otherwise marks the run `FAILED`, with the cause in `status(runId)?.error`; `wake(runId)` retries from the last checkpoint |
 | An `SQLException` or `ConcurrencyException`, from a node too | Leaves the run to be claimed again when the lease expires |
 | `maxAttempts` claims without finishing | Marks the run `FAILED` |
 
-There is no retry delay or schedule. For retries of one node, use LangGraph4j's retry policy.
+### Retries
+
+By default a node that throws fails its run. A `RetryPolicy` tries again later:
+
+```kotlin
+val runner = Runner(
+    app, saver, store, queue,
+    retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10)) { cause -> cause is IOException },
+)
+```
+
+- This waits 10, 20, 40 and 80 seconds, to at most an hour (`max`), then fails the run. The last argument picks the errors worth retrying; it is given the innermost cause.
+- Between tries the run is `RUNNABLE`, not yet due, with the last error in `status(runId)?.error`. No worker is held, and `wake` cannot hurry it.
+- Failures are counted **in the log**, so another runner or a restart continues the count. The count starts again when the run saves a checkpoint, and when it is given up.
+- For different rules per node, implement `RetryPolicy`: it is told the node the run was about to run. For a parallel group or a compiled subgraph that is the group or subgraph, which share one count.
+- There is no random jitter: runs that failed together are retried together.
+- If a runner stops after recording a failure and before telling the queue, the run is retried when the lease expires instead, which can be sooner than the delay. The failure is still counted.
+- This differs from LangGraph4j's own retry policy, which retries at once in the same process and loses its place if the process stops. The two can be combined.
+- A retried node runs again with the same [idempotency key](#side-effects-the-idempotency-key).
+
+An `SQLException` or `ConcurrencyException` is not put to the policy: it follows the table above.
 
 ### Changing a graph
 
@@ -352,14 +377,36 @@ A run that LangGraph4j interrupts is left `WAITING`. Wake it, optionally with a 
 runner.wake("order-42", mapOf("approved" to true))
 ```
 
-- `wake` returns false if the run is not waiting or failed, including when someone else woke it first.
+- `wake` returns false if the run is not waiting, sleeping or failed, including when someone else woke it first.
 - The update is recorded in the log, so a crash after waking does not lose it.
 - LangGraph4j skips an `interruptBefore` or `interruptAfter` pause when it resumes. The runner checks for them, so **a crash cannot skip an approval**.
 - It does not check pauses set on a **compiled** subgraph. Flatten the subgraph if it needs approval.
 
+### Timers
+
+A timer ends a pause at a given time, such as a reminder or an approval that times out. The graph pauses as usual; the runner asks your `TimerPolicy` what to do:
+
+```kotlin
+val runner = Runner(
+    app, saver, store, queue,
+    timers = { node, state ->
+        if (node == "escalate") Timer(Instant.parse(state.value<String>("deadline").get()), mapOf("approved" to false))
+        else null   // wait for wake
+    },
+)
+```
+
+- It is given the node the run will go on to, and the state at the pause. Return a `Timer` with the time and an optional state update, or null.
+- The run is `SLEEPING` until then. `wake` before the time goes on at once, with your update, and **the timer's update is not applied**.
+- The timer is **recorded in the log** when set and when it fires. It fires once: a time that passes while no runner is running fires when one starts.
+- The first timer recorded for a pause stands. Derive the time from state where you can: if a runner stops before recording it, the policy is asked again, and "an hour from now" then means a later hour. A node that interrupts itself again starts a new pause.
+- Timers are checked every `pollEvery`, so one fires up to that late, later if every worker is busy.
+- Delays are timed by the queue's clock and compared with the runner's `clock`. A runner whose clock is behind puts the run back to sleep until its clock agrees.
+- `interruptBefore` and `interruptAfter` pauses, and nodes that interrupt themselves, can all have timers. Pauses inside a compiled subgraph are [not checked](#pauses-and-approvals) after a crash.
+
 ### Not built yet
 
-Timers, scheduled retries, cancelling a run, and removing finished runs from the queue.
+Cancelling a run, and removing finished runs from the queue.
 
 ## Conversation context with ADK
 
@@ -408,5 +455,6 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 | `Resume request without a configured checkpoint saver!` or `… without a valid checkpoint!` | A compiled subgraph that is not [listed or has no saver](#compiled-subgraphs), or a run that never saved: start it with `GraphInput.args` |
 | `ConcurrencyException` from the saver | Another process wrote to the run. Check it has stopped, then call `saver.forget(runId)`. A runner handles this itself |
 | `the graph must be compiled with this runner's saver` | Pass the runner the same saver instance as `CompileConfig` |
+| A run stays `SLEEPING` past its time | No runner is started, every worker is busy, or the runners' `clock` is behind |
 | A run stays `RUNNABLE` | No runner is started on this queue, or none has [its next node](#changing-a-graph): see `status(runId)?.error` |
 | `reusing() needs the idempotency key` | Call `addTracing()` and set a thread id |

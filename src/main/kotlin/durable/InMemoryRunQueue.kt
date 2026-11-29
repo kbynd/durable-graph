@@ -18,7 +18,7 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
     override fun claim(owner: String, leaseMillis: Long, limit: Int, excluding: Set<String>): List<Lease> {
         val now = clock()
         return runs.values
-            .filter { it.info.status == RunStatus.RUNNABLE || it.info.status == RunStatus.RUNNING }
+            .filter { it.info.status in CLAIMABLE }
             .filter { it.dueAt <= now && it.info.runId !in excluding }
             .sortedBy { it.dueAt }
             .take(limit)
@@ -48,12 +48,12 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
     }
 
     @Synchronized
-    override fun finish(lease: Lease, status: RunStatus, error: String?): Boolean {
-        require(status != RunStatus.RUNNING) { "a run cannot be finished as running" }
+    override fun finish(lease: Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
+        requireFinishable(status, delayMillis)
         requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = error)))
         val entry = held(lease) ?: return false
         entry.info = entry.info.copy(status = status, owner = null, attempts = 0, error = error)
-        entry.dueAt = clock()
+        entry.dueAt = clock() + delayMillis
         return true
     }
 
@@ -69,7 +69,7 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
     @Synchronized
     override fun wake(runId: String): Boolean {
         val entry = runs[runId] ?: return false
-        if (entry.info.status != RunStatus.WAITING && entry.info.status != RunStatus.FAILED) return false
+        if (entry.info.status !in WAKEABLE) return false
         entry.info = entry.info.copy(status = RunStatus.RUNNABLE, attempts = 0, error = null)
         entry.dueAt = clock()
         return true
@@ -77,4 +77,9 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
 
     @Synchronized
     override fun get(runId: String): RunInfo? = runs[runId]?.info
+
+    private companion object {
+        val CLAIMABLE = setOf(RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING)
+        val WAKEABLE = setOf(RunStatus.WAITING, RunStatus.SLEEPING, RunStatus.FAILED)
+    }
 }

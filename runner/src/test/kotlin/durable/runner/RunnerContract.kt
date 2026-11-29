@@ -8,9 +8,12 @@ import durable.RunQueue
 import durable.RunStatus
 import durable.saver.EventLogCheckpointSaver
 import durable.saver.SubgraphStart
+import durable.saver.Timer
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import java.sql.SQLException
 import java.time.Duration
+import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -306,9 +309,9 @@ abstract class RunnerContract {
     /** The process stops after the graph returns, before the queue is told. */
     private class LosesFirstFinish(private val queue: RunQueue) : RunQueue by queue {
         private val lost = AtomicBoolean(false)
-        override fun finish(lease: durable.Lease, status: RunStatus, error: String?): Boolean {
+        override fun finish(lease: durable.Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
             if (!lost.getAndSet(true)) throw SQLException("gone")
-            return queue.finish(lease, status, error)
+            return queue.finish(lease, status, error, delayMillis)
         }
     }
 
@@ -549,6 +552,42 @@ abstract class RunnerContract {
         }
         assertContains(events.handedBack.first().second, "PARALLEL")
         old.drive("r", RunStatus.DONE)
+    }
+
+    @Test
+    fun `runs reuse the runner's threads`() {
+        val b = newBackend()
+        val threads = ConcurrentHashMap.newKeySet<String>()
+        val w = worker(b.store, b.queue, concurrency = 2) { s ->
+            chain(s, { threads.add(Thread.currentThread().name) })
+        }.tracked()
+        val runs = (0 until 100).map { "r$it" }
+        runs.forEach { w.runner.submit(it) }
+        w.runner.start()
+        await("the runs", 60) { runs.all { b.queue.status(it) == RunStatus.DONE } }
+        assertTrue(threads.all { it.startsWith("durable-") }, "$threads")
+        // A thread can still be ending one run as the next one starts.
+        assertTrue(threads.size <= 8, "${threads.size} threads for 100 runs, two at a time")
+    }
+
+    @Test
+    fun `retries and timers work on the real clock`() {
+        val b = newBackend()
+        val failures = AtomicInteger(2)
+        val w = worker(
+            b.store, b.queue,
+            retry = RetryPolicy.exponential(3, Duration.ofMillis(100)),
+            timers = { _, _ -> Timer(Instant.now().plusMillis(300), mapOf(VISITS to listOf("timed out"))) },
+        ) { s ->
+            chain(s, { calls.add(it); if (it.node == "C" && failures.getAndDecrement() > 0) error("C") }) { interruptBefore("B") }
+        }.tracked()
+        val started = System.nanoTime()
+        w.runner.submit("r")
+        w.runner.start()
+        await("the run") { b.queue.status("r") == RunStatus.DONE }
+        assertTrue(Duration.ofNanos(System.nanoTime() - started) >= Duration.ofMillis(600), "timer, then 100 and 200 ms")
+        assertEquals(listOf("A", "B", "C", "C", "C"), called("r"))
+        assertEquals(listOf("A", "timed out", "B", "C"), b.store.lastVisits("r"))
     }
 
     @Test

@@ -1,11 +1,12 @@
 package durable
 
 /**
- * [RUNNABLE] waits for a worker. [RUNNING] has one, until its lease expires.
- * [WAITING] is paused until woken. [DONE] and [FAILED] have ended; a failed run
- * can be woken to try again.
+ * [RUNNABLE] waits for a worker, perhaps not before a delay is over. [RUNNING]
+ * has one, until its lease expires. [WAITING] is paused until woken, and
+ * [SLEEPING] until woken or until its time comes. [DONE] and [FAILED] have
+ * ended; a failed run can be woken to try again.
  */
-enum class RunStatus { RUNNABLE, RUNNING, WAITING, DONE, FAILED }
+enum class RunStatus { RUNNABLE, RUNNING, WAITING, SLEEPING, DONE, FAILED }
 
 data class RunInfo(
     val runId: String,
@@ -34,8 +35,8 @@ interface RunQueue {
     fun submit(runId: String): Boolean
 
     /**
-     * Gives [owner] up to [limit] runs that are runnable or whose lease has
-     * expired, longest due first. No two callers get the same run. Runs in
+     * Gives [owner] up to [limit] runs that are runnable or sleeping and due,
+     * or whose lease has expired, longest due first. No two callers get the same run. Runs in
      * [excluding] are left alone.
      */
     fun claim(owner: String, leaseMillis: Long, limit: Int, excluding: Set<String> = emptySet()): List<Lease>
@@ -47,11 +48,12 @@ interface RunQueue {
     fun heartbeat(lease: Lease, leaseMillis: Long): Boolean
 
     /**
-     * Ends a lease, leaving the run [RunStatus.RUNNABLE], [RunStatus.WAITING],
-     * [RunStatus.DONE] or [RunStatus.FAILED]. False, changing nothing, if the
-     * lease no longer holds. [error] must pass [requireStorable].
+     * Ends a lease, leaving the run in any status but [RunStatus.RUNNING]. A
+     * run left [RunStatus.RUNNABLE] or [RunStatus.SLEEPING] is not claimed for
+     * [delayMillis]; other statuses take no delay. False, changing nothing, if
+     * the lease no longer holds. [error] must pass [requireStorable].
      */
-    fun finish(lease: Lease, status: RunStatus, error: String? = null): Boolean
+    fun finish(lease: Lease, status: RunStatus, error: String? = null, delayMillis: Long = 0): Boolean
 
     /**
      * Ends a lease without having worked on the run: it is runnable again, but
@@ -62,8 +64,17 @@ interface RunQueue {
      */
     fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean
 
-    /** Makes a waiting or failed run runnable. False, changing nothing, otherwise. */
+    /** Makes a waiting, sleeping or failed run runnable at once. False, changing nothing, otherwise. */
     fun wake(runId: String): Boolean
 
     fun get(runId: String): RunInfo?
+}
+
+/** The checks every queue makes on [RunQueue.finish]. */
+fun requireFinishable(status: RunStatus, delayMillis: Long) {
+    require(status != RunStatus.RUNNING) { "a run cannot be finished as running" }
+    require(delayMillis >= 0) { "a delay cannot be negative" }
+    require(delayMillis == 0L || status == RunStatus.RUNNABLE || status == RunStatus.SLEEPING) {
+        "a run left $status takes no delay"
+    }
 }

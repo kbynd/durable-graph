@@ -42,8 +42,8 @@ class ChaosTest {
         override fun heartbeat(lease: durable.Lease, leaseMillis: Long): Boolean =
             if (chance(2)) fail() else queue.heartbeat(lease, leaseMillis)
 
-        override fun finish(lease: durable.Lease, status: RunStatus, error: String?): Boolean =
-            if (chance(15)) fail() else queue.finish(lease, status, error)
+        override fun finish(lease: durable.Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean =
+            if (chance(15)) fail() else queue.finish(lease, status, error, delayMillis)
     }
 
     private fun survive(b: Backend, runners: Int, runCount: Int) {

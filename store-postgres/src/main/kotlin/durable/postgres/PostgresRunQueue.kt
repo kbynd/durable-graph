@@ -6,6 +6,7 @@ import durable.NewEvent
 import durable.RunInfo
 import durable.RunQueue
 import durable.RunStatus
+import durable.requireFinishable
 import durable.requireStorable
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -39,7 +40,7 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                     """
                     WITH due AS (
                         SELECT run_id FROM durable_runs
-                        WHERE status IN ('RUNNABLE', 'RUNNING') AND due_at <= clock_timestamp()
+                        WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
                             AND run_id <> ALL (?)
                         ORDER BY due_at
                         LIMIT ?
@@ -73,16 +74,17 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
         held(2, lease)
     }
 
-    override fun finish(lease: Lease, status: RunStatus, error: String?): Boolean {
-        require(status != RunStatus.RUNNING) { "a run cannot be finished as running" }
+    override fun finish(lease: Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
+        requireFinishable(status, delayMillis)
         requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = error)))
         return update(
             "UPDATE durable_runs SET status = ?, owner = NULL, attempts = 0, error = ?, " +
-                "due_at = clock_timestamp() $HELD",
+                "due_at = clock_timestamp() + ? * INTERVAL '1 millisecond' $HELD",
         ) {
             setString(1, status.name)
             setString(2, error)
-            held(3, lease)
+            setLong(3, delayMillis)
+            held(4, lease)
         }
     }
 
@@ -101,7 +103,7 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
 
     override fun wake(runId: String): Boolean = update(
         "UPDATE durable_runs SET status = 'RUNNABLE', attempts = 0, error = NULL, due_at = clock_timestamp() " +
-            "WHERE run_id = ? AND status IN ('WAITING', 'FAILED')",
+            "WHERE run_id = ? AND status IN ('WAITING', 'SLEEPING', 'FAILED')",
     ) { setString(1, runId) }
 
     override fun get(runId: String): RunInfo? = ds.connection.use { c ->

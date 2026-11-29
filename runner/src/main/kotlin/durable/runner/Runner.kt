@@ -8,6 +8,7 @@ import durable.RunQueue
 import durable.RunStatus
 import durable.saver.ClaimedRun
 import durable.saver.EventLogCheckpointSaver
+import durable.saver.Timer
 import org.bsc.langgraph4j.CompiledGraph
 import org.bsc.langgraph4j.GraphDefinition.END
 import org.bsc.langgraph4j.GraphInput
@@ -16,17 +17,22 @@ import org.bsc.langgraph4j.canGoTo
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import org.bsc.langgraph4j.state.AgentState
 import java.sql.SQLException
+import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 interface RunnerListener {
     /** A run was left [status]. [cause] is why it failed. */
     fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
+
+    /** A node threw [cause], and the run is to be tried again in [delay]. */
+    fun retrying(runId: String, delay: Duration, cause: Throwable) {}
 
     /**
      * The runner stopped working on a run without finishing it: another worker has
@@ -64,9 +70,21 @@ interface RunnerListener {
  * node it is running still runs to its end, though: both may run it, so send side
  * effects its idempotency key.
  *
- * **Failures.** A node that throws leaves the run failed, until [wake] retries
- * it. A database or concurrency error leaves the run to be claimed again, up to
+ * **Failures.** A node that throws is retried as [retry] says, and otherwise
+ * leaves the run failed until [wake] retries it. Retries are counted in the log
+ * and the delay is kept by the queue, so neither is lost with a runner. A
+ * database or concurrency error leaves the run to be claimed again, up to
  * [maxAttempts] claims.
+ *
+ * **Timers.** [timers] can end a pause at a given time, read from [clock]. The
+ * timer is recorded in the log, and a time that passes while no runner is
+ * running fires once when one is.
+ *
+ * **Threads.** Graphs run on a pool this runner reuses. Left alone, LangGraph4j
+ * 1.9.10 starts a thread pool for each invocation, whose threads outlive it by a
+ * minute: many short runs can then exhaust the process. [configure] may set
+ * another `emitterExecutor`; it must not limit how many tasks run at once below
+ * what [concurrency] runs and their compiled subgraphs need.
  *
  * **Pauses.** A run that LangGraph4j interrupts is left waiting until [wake].
  * LangGraph4j does not repeat an `interruptBefore` or `interruptAfter` pause
@@ -88,10 +106,16 @@ class Runner<S : AgentState>(
     private val configure: (RunnableConfig.Builder) -> Unit = {},
     /** How long a run this graph cannot go on with is kept from being claimed again. */
     private val handBackDelay: Duration = lease,
+    private val retry: RetryPolicy = RetryPolicy.NONE,
+    private val timers: TimerPolicy<S>? = null,
+    /** What timers are compared with. The queue times delays by its own clock. */
+    private val clock: Clock = Clock.systemUTC(),
 ) : AutoCloseable {
 
     private val inFlight = ConcurrentHashMap<String, Lease>()
     private val workers = Executors.newFixedThreadPool(concurrency, daemons("durable-worker"))
+    /** Not the workers: each of them waits for its graph to finish on one of these. */
+    private val graphThreads = Executors.newCachedThreadPool(daemons("durable-graph", numbered = true))
     private val heartbeats = Executors.newSingleThreadScheduledExecutor(daemons("durable-heartbeat"))
     private val poller = Executors.newSingleThreadScheduledExecutor(daemons("durable-poll"))
     private var started = false
@@ -119,21 +143,24 @@ class Runner<S : AgentState>(
     }
 
     /**
-     * Lets a waiting run go on, applying [update] to its state, or retries a
-     * failed one, which takes no update. False if the run is neither, including
-     * when someone else woke it first.
+     * Lets a waiting or sleeping run go on, applying [update] to its state, or
+     * retries a failed one, which takes no update. Waking a sleeping run sets its
+     * timer aside. False if the run is none of these, including when someone else
+     * woke it first.
      */
     fun wake(runId: String, update: Map<String, Any> = emptyMap()): Boolean {
         // Read first: a claim made after the status is read moves the log on, and the append fails.
         val position = store.nextSeq(runId)
         return when (queue.get(runId)?.status) {
-            RunStatus.WAITING -> {
+            RunStatus.WAITING, RunStatus.SLEEPING -> {
                 try {
                     saver.recordWake(runId, position, update)
                 } catch (e: ConcurrencyException) {
                     return false
                 }
+                // The wake is in the log, so it counts even if a timer got the run claimed just now.
                 queue.wake(runId)
+                true
             }
             RunStatus.FAILED -> {
                 require(update.isEmpty()) { "run $runId failed: it is retried as it was, without an update" }
@@ -188,7 +215,12 @@ class Runner<S : AgentState>(
         }
     }
 
-    private class Outcome(val status: RunStatus, val cause: Throwable? = null, val missingNode: String? = null)
+    private class Outcome(
+        val status: RunStatus,
+        val cause: Throwable? = null,
+        val missingNode: String? = null,
+        val delay: Duration = Duration.ZERO,
+    )
 
     /** The outcome for a run whose next node this graph lacks, or null if it can go on. */
     private fun cannotContinue(latest: Checkpoint?): Outcome? = latest?.nextNodeId()
@@ -199,23 +231,26 @@ class Runner<S : AgentState>(
         val runId = held.runId
         try {
             val outcome = try {
-                run(held)
-            } catch (e: Exception) {
-                if (e.isTransient()) {
-                    tell { abandoned(runId, e) }
-                    return
+                try {
+                    run(held)
+                } catch (e: Exception) {
+                    if (e.isTransient()) throw e
+                    failed(runId, e)
                 }
-                Outcome(RunStatus.FAILED, e)
+            } catch (e: Exception) {
+                // Only a database or concurrency error gets here: the lease is left to run out.
+                tell { abandoned(runId, e) }
+                return
             }
             val error = when {
-                outcome.status != RunStatus.FAILED -> null
-                outcome.cause == null -> "gave up after $maxAttempts claims that did not finish"
-                else -> describe(outcome.cause)
+                outcome.cause != null -> describe(outcome.cause)
+                outcome.status == RunStatus.FAILED -> "gave up after $maxAttempts claims that did not finish"
+                else -> null
             }
             val missing = outcome.missingNode
             val ours = try {
                 if (missing == null) {
-                    queue.finish(held, outcome.status, error)
+                    queue.finish(held, outcome.status, error, outcome.delay.toMillis())
                 } else {
                     queue.handBack(held, handBackDelay.toMillis(), storable("waiting for a runner whose graph has node $missing"))
                 }
@@ -226,6 +261,7 @@ class Runner<S : AgentState>(
             when {
                 !ours -> tell { abandoned(runId, outcome.cause) }
                 missing != null -> tell { handedBack(runId, missing) }
+                outcome.status == RunStatus.RUNNABLE -> tell { retrying(runId, outcome.delay, outcome.cause!!) }
                 else -> tell { finished(runId, outcome.status, outcome.cause) }
             }
         } finally {
@@ -244,17 +280,57 @@ class Runner<S : AgentState>(
         val latest = claimed.latest
         // Again: an old owner may have written in between.
         cannotContinue(latest)?.let { return it }
+        val timer = claimed.timer
         val input = when {
             claimed.finished -> return Outcome(RunStatus.DONE)
             latest == null -> GraphInput.args(saver.submittedInput(held.runId))
-            claimed.wakeUpdate == null && pausesAt(latest) -> return Outcome(RunStatus.WAITING)
-            else -> GraphInput.resume(claimed.wakeUpdate.orEmpty())
+            claimed.wakeUpdate != null -> GraphInput.resume(claimed.wakeUpdate!!)
+            timer != null -> {
+                if (clock.instant() < timer.at) return sleep(timer)
+                saver.recordTimerFired(held.runId, timer)
+                GraphInput.resume(timer.update)
+            }
+            pausesAt(latest) -> return pause(held.runId, latest)
+            else -> GraphInput.resume(emptyMap())
         }
         val result = graph.invokeSync(input, config(held.runId))
-        return Outcome(if (result.isInterruptionMetadata) RunStatus.WAITING else RunStatus.DONE)
+        if (!result.isInterruptionMetadata) return Outcome(RunStatus.DONE)
+        val pausedAt = saver.get(config(held.runId)).orElse(null)
+        return if (pausedAt == null) Outcome(RunStatus.WAITING) else pause(held.runId, pausedAt)
     }
 
-    private fun config(runId: String) = RunnableConfig.builder().also(configure).threadId(runId).build()
+    /** What to do with a run that has just paused at [checkpoint]. */
+    private fun pause(runId: String, checkpoint: Checkpoint): Outcome {
+        val state = graph.stateGraph.stateFactory().apply(checkpoint.state())
+        val timer = timers?.timerFor(checkpoint.nextNodeId(), state) ?: return Outcome(RunStatus.WAITING)
+        saver.recordTimer(runId, timer)
+        return sleep(timer)
+    }
+
+    private fun sleep(timer: Timer): Outcome {
+        val now = clock.instant()
+        // Capped so that a far off time does not overflow: the run just sleeps again.
+        val delay = if (timer.at <= now) Duration.ZERO else minOf(Duration.between(now, timer.at), LONGEST_SLEEP)
+        // Rounded up: waking a moment early would only put the run back to sleep.
+        return Outcome(RunStatus.SLEEPING, delay = delay.plusNanos(999_999))
+    }
+
+    /** What to do with a run after [e], which was not a database or concurrency error. */
+    private fun failed(runId: String, e: Exception): Outcome {
+        // Not held if the run could not be claimed: then there is nothing to count against.
+        val before = saver.failures(runId) ?: return Outcome(RunStatus.FAILED, e)
+        val node = saver.get(config(runId)).orElse(null)?.nextNodeId()
+        val delay = try {
+            retry.delayAfter(before + 1, node, rootCause(e))?.also { require(!it.isNegative) { "negative retry delay" } }
+        } catch (broken: Exception) {
+            return Outcome(RunStatus.FAILED, broken)
+        }
+        if (delay != null || before > 0) saver.recordFailure(runId, delay != null, describe(e))
+        return if (delay == null) Outcome(RunStatus.FAILED, e) else Outcome(RunStatus.RUNNABLE, e, delay = delay)
+    }
+
+    private fun config(runId: String) =
+        RunnableConfig.builder().emitterExecutor(graphThreads).also(configure).threadId(runId).build()
 
     private fun pausesAt(checkpoint: Checkpoint): Boolean = checkpoint.nextNodeId() != END &&
         (checkpoint.nextNodeId() in graph.compileConfig.interruptsBefore() ||
@@ -263,11 +339,10 @@ class Runner<S : AgentState>(
     private fun Throwable.isTransient() =
         generateSequence(this) { it.cause }.take(20).any { it is ConcurrencyException || it is SQLException }
 
+    private fun rootCause(e: Throwable) = generateSequence(e) { it.cause }.take(20).last()
+
     /** The innermost cause, made fit to store. */
-    private fun describe(e: Throwable): String {
-        val cause = generateSequence(e) { it.cause }.take(20).last()
-        return storable(cause.toString())
-    }
+    private fun describe(e: Throwable): String = storable(rootCause(e).toString())
 
     /** Encoding and decoding replaces unpaired surrogates. */
     private fun storable(text: String) = String(text.take(2000).toByteArray()).replace("\u0000", "")
@@ -288,13 +363,22 @@ class Runner<S : AgentState>(
         }
         poller.shutdown()
         workers.shutdown()
-        workers.awaitTermination(wait.toMillis(), TimeUnit.MILLISECONDS)
+        // Not while runs are going on: their subgraphs still need threads. Idle ones end by themselves.
+        if (workers.awaitTermination(wait.toMillis(), TimeUnit.MILLISECONDS)) graphThreads.shutdown()
         heartbeats.shutdown()
     }
 
     override fun close() = close(Duration.ofSeconds(30))
 
-    private fun daemons(name: String) = ThreadFactory { task ->
-        Thread(task, "$name-$owner").apply { isDaemon = true }
+    private companion object {
+        val LONGEST_SLEEP: Duration = Duration.ofDays(366)
+    }
+
+    private fun daemons(name: String, numbered: Boolean = false): ThreadFactory {
+        val count = AtomicInteger()
+        return ThreadFactory { task ->
+            val suffix = if (numbered) "-${count.incrementAndGet()}" else ""
+            Thread(task, "$name-$owner$suffix").apply { isDaemon = true }
+        }
     }
 }

@@ -98,6 +98,47 @@ abstract class RunQueueContract {
     }
 
     @Test
+    fun `a run left with a delay is claimed only once it is over`() {
+        for (status in listOf(RunStatus.RUNNABLE, RunStatus.SLEEPING)) {
+            val q = newQueue()
+            q.submit("r")
+            assertTrue(q.finish(q.claimOne(), status, "later", 300))
+            assertEquals(Triple(status, 0, "later"), q.get("r")!!.let { Triple(it.status, it.attempts, it.error) })
+            assertEquals(emptyList(), q.claim("w", LONG, 10))
+            Thread.sleep(400)
+            val again = q.claimOne()
+            assertEquals(2L to 1, again.epoch to again.attempt)
+            assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+        }
+    }
+
+    @Test
+    fun `a sleeping run can be woken early, but not a run waiting out a delay`() {
+        val q = newQueue()
+        q.submit("sleeping")
+        q.finish(q.claimOne(), RunStatus.SLEEPING, delayMillis = LONG)
+        assertTrue(q.wake("sleeping"))
+        assertEquals("sleeping", q.claimOne().runId)
+
+        q.submit("retrying")
+        q.finish(q.claimOne(), RunStatus.RUNNABLE, delayMillis = LONG)
+        assertFalse(q.wake("retrying"))
+        assertEquals(emptyList(), q.claim("w", LONG, 10))
+    }
+
+    @Test
+    fun `only runnable and sleeping runs take a delay, and not a negative one`() {
+        val q = newQueue()
+        q.submit("r")
+        val lease = q.claimOne()
+        for (status in listOf(RunStatus.WAITING, RunStatus.DONE, RunStatus.FAILED)) {
+            assertFailsWith<IllegalArgumentException> { q.finish(lease, status, delayMillis = 1) }
+        }
+        assertFailsWith<IllegalArgumentException> { q.finish(lease, RunStatus.SLEEPING, delayMillis = -1) }
+        assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+    }
+
+    @Test
     fun `an earlier lease stops working even if the same owner claimed again`() {
         val q = newQueue()
         q.submit("r")

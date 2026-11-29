@@ -53,6 +53,9 @@ No linter is configured.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale. Node results are appended through the saver for the same reason.
 - Graph versions are not compared. `Runner` hands back a run whose saved next node its graph lacks, before claiming its log and again after; keep both checks. The lookup (`NodeLookup.kt`) sits in LangGraph4j's package.
+- Timers and retry counts live in the log (`TIMER_SET`, `TIMER_FIRED`, `RUN_FAILED`); the queue only holds when a run is next due. A fired timer is a wake, a new timer drops the earlier wake, and a saved or released checkpoint restarts the retry count.
+- The saver's methods for a claimed run (`recordTimer`, `recordFailure`) never reload a run it gave up.
+- Pass LangGraph4j a shared `emitterExecutor` (the runner does): without one, 1.9.10 starts a thread pool per invocation and tests with many runs exhaust the process's threads.
 - A claim's epoch comes from the queue and only grows; `claim` refuses one older than the log holds, and claims subgraph logs too.
 - A runner never claims a run it is still executing, and calls `saver.forget` before removing it from that set.
 - Resume skips `interruptBefore`/`interruptAfter` in LangGraph4j 1.9.10, so `Runner` checks the latest checkpoint for a pause before resuming.
@@ -65,7 +68,7 @@ No linter is configured.
 - ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
-- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`).
+- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`, `timer1`, `fail1`).
 
 ## Decisions already made
 
@@ -83,5 +86,5 @@ No linter is configured.
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
-- Phase 3: steps 3.1 to 3.3 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: timers and retries (3.4), signals beyond wake.
+- Phase 3: steps 3.1 to 3.4 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: signals beyond wake.
 - Open decision: how user data is deleted from an append-only log.
