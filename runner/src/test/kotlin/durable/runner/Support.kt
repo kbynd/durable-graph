@@ -60,6 +60,10 @@ class Events : RunnerListener {
     override fun abandoned(runId: String, cause: Throwable?) {
         abandoned.add(runId to cause)
     }
+    val handedBack = ConcurrentLinkedQueue<Pair<String, String>>()
+    override fun handedBack(runId: String, node: String) {
+        handedBack.add(runId to node)
+    }
 }
 
 /** Holds a node until the test lets it go. */
@@ -102,6 +106,7 @@ fun worker(
     owner: String = java.util.UUID.randomUUID().toString(),
     subgraphs: Map<String, SubgraphStart> = emptyMap(),
     configure: (RunnableConfig.Builder) -> Unit = {},
+    handBackDelay: Duration = Duration.ofMillis(50),
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs)
@@ -115,6 +120,7 @@ fun worker(
         maxAttempts = maxAttempts,
         listener = events,
         configure = configure,
+        handBackDelay = handBackDelay,
     )
     return Worker(saver, app, runner)
 }

@@ -6,7 +6,9 @@ import durable.NewEvent
 import durable.RunCatalog
 import durable.RunQueue
 import durable.RunStatus
+import durable.saver.EventLogCheckpointSaver
 import durable.saver.SubgraphStart
+import org.bsc.langgraph4j.checkpoint.Checkpoint
 import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -439,6 +442,113 @@ abstract class RunnerContract {
             gate.open()
             executor.shutdownNow()
         }
+    }
+
+    private fun lineWorker(b: Backend, events: Events, vararg names: String, pauseBefore: String? = null) =
+        worker(b.store, b.queue, events) { s -> line(s, *names, pauseBefore = pauseBefore, onCall = calls::add) }.tracked()
+
+    /** Submits [runId] to [old] and stops it before B. */
+    private fun pausedOn(old: Worker, runId: String) {
+        old.runner.submit(runId)
+        old.drive(runId, RunStatus.WAITING)
+        assertTrue(old.runner.wake(runId, mapOf(VISITS to listOf("approved"))))
+    }
+
+    @Test
+    fun `a run goes on with a newer graph, and back with the older one`() {
+        val b = newBackend()
+        val old = lineWorker(b, Events(), "A", "B", "C", pauseBefore = "B")
+        val new = lineWorker(b, Events(), "A", "B", "N", "C", pauseBefore = "N")
+
+        pausedOn(old, "forward")
+        new.drive("forward", RunStatus.WAITING)
+        assertTrue(new.runner.wake("forward"))
+        new.drive("forward", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "N", "C"), called("forward"))
+
+        // Saved by the new graph at B, which the old one has.
+        val newer = lineWorker(b, Events(), "A", "B", "C", "D", pauseBefore = "B")
+        pausedOn(newer, "back")
+        old.drive("back", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "C"), called("back"))
+    }
+
+    @Test
+    fun `a run whose next node a graph lacks is left, untouched, for one that has it`() {
+        val b = newBackend()
+        val old = lineWorker(b, Events(), "A", "B", "C", pauseBefore = "B")
+        pausedOn(old, "r")
+        val events = Events()
+        val renamed = lineWorker(b, events, "A", "B2", "C")
+        val log = b.store.read("r")
+
+        // More times than the attempt limit: being handed back is not an attempt.
+        await("many hand-backs", 60) {
+            renamed.runner.poll()
+            events.handedBack.size > 7
+        }
+        await("the last hand-back") { b.queue.status("r") == RunStatus.RUNNABLE }
+        assertEquals("r" to "B", events.handedBack.first())
+        assertEquals("waiting for a runner whose graph has node B", renamed.runner.status("r")!!.error)
+        assertEquals(0, renamed.runner.status("r")!!.attempts)
+        assertEquals(log, b.store.read("r"))
+        assertTrue(events.finished.isEmpty() && events.abandoned.isEmpty())
+
+        old.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "B", "C"), called("r"))
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a run is handed back if its old owner moved it to an unknown node during the claim`() {
+        val b = newBackend()
+        val old = lineWorker(b, Events(), "A", "B", "C", pauseBefore = "B")
+        pausedOn(old, "r")
+        // The new graph has B, until another writer saves a checkpoint heading elsewhere.
+        val moved = AtomicBoolean()
+        val racing = object : HistoryStore by b.store {
+            override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
+                if (events.single().kind == Kind.RUN_CLAIMED && moved.compareAndSet(false, true)) {
+                    val saver = EventLogCheckpointSaver(b.store, serializer())
+                    val latest = saver.get(config(runId)).get()
+                    saver.put(
+                        config(runId),
+                        Checkpoint.builder().nodeId("A").nextNodeId("Z").state(latest.state()).build(),
+                    )
+                }
+                return b.store.append(runId, expectedNextSeq, events)
+            }
+        }
+        val events = Events()
+        val w = worker(racing, b.queue, events) { s -> line(s, "A", "B", "C", onCall = calls::add) }.tracked()
+        await("a hand-back") {
+            w.runner.poll()
+            events.handedBack.isNotEmpty()
+        }
+        assertEquals("r" to "Z", events.handedBack.first())
+        assertEquals(listOf("A"), called("r"))
+    }
+
+    @Test
+    fun `a graph that has lost a parallel group hands the run back`() {
+        val b = newBackend()
+        val old = worker(b.store, b.queue) { s -> diamond(s, calls::add) }.tracked()
+        // Fail before the group, so that the run's next step is the group itself.
+        val broken = worker(b.store, b.queue) { s ->
+            diamond(s) { calls.add(it); if (it.node == "B") error("stop") }
+        }.tracked()
+        broken.runner.submit("r")
+        broken.drive("r", RunStatus.FAILED)
+        broken.runner.close()
+        assertTrue(old.runner.wake("r"))
+        val events = Events()
+        val straight = lineWorker(b, events, "A", "B", "D")
+        await("a hand-back") {
+            straight.runner.poll()
+            events.handedBack.isNotEmpty()
+        }
+        assertContains(events.handedBack.first().second, "PARALLEL")
+        old.drive("r", RunStatus.DONE)
     }
 
     @Test

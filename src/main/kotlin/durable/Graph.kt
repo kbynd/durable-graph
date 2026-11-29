@@ -8,7 +8,7 @@ const val START = "__start__"
 /**
  * The declared edges of a graph. LangGraph4j drives execution; this only
  * answers "what can come before this node" for the trace, and fingerprints the
- * topology so a run can later be refused against a changed graph.
+ * topology.
  */
 class GraphDef(val edges: Map<String, List<String>>) {
     val nodes: Set<String> = (edges.keys + edges.values.flatten()) - START

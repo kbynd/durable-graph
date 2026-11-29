@@ -25,6 +25,21 @@ fun nestedGraph(saver: EventLogCheckpointSaver<AgentState>, onCall: (Call) -> Un
     return compile(outer, saver)
 }
 
+/** The nodes one after another, pausing before [pauseBefore]. */
+fun line(
+    saver: EventLogCheckpointSaver<AgentState>,
+    vararg names: String,
+    pauseBefore: String? = null,
+    onCall: (Call) -> Unit,
+): CompiledGraph<AgentState> {
+    val g = graph()
+    names.forEach { g.addNode(it, node(it, onCall)) }
+    (listOf(START) + names + END).zipWithNext().forEach { (from, to) -> g.addEdge(from, to) }
+    val config = CompileConfig.builder().checkpointSaver(saver)
+    if (pauseBefore != null) config.interruptBefore(pauseBefore)
+    return g.compile(config.build())
+}
+
 /** A -> (B, C) -> D, with every node reusing its result. */
 fun diamond(saver: EventLogCheckpointSaver<AgentState>, onCall: (Call) -> Unit): CompiledGraph<AgentState> {
     val g = graph()
