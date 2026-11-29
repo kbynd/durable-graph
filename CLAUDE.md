@@ -24,7 +24,7 @@ No linter is configured.
 ## Architecture
 
 - **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (in-memory and Postgres). `Trace` walks the `parents` seqs on `RUN_STARTED` / `NODE_COMPLETED` / `NODE_FAILED` events. Nothing in `src/main` writes node events yet.
-- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `traced` (wraps a node body), `tracedWithKey` (also passes the idempotency key, run id plus step id), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
+- **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `addTracing()` (traces a built graph, reading predecessors from its own edges), `traced` (wraps one node body against a hand-written `GraphDef`), `tracedWithKey` (also passes the idempotency key, run id plus step id), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
 ### Checkpoint saver (spike) and runner (not built)
@@ -41,6 +41,7 @@ No linter is configured.
 - A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
 - Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
 - Compiled subgraphs are a resume hazard in LangGraph4j 1.9.10: read "Compiled subgraphs" in `spikes/langgraph4j/README.md`. The supported setups are flattened, or releasing (default) with our saver and a `SubgraphStart`.
+- `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and updating `PostgresHistoryStore` (schema is inline in `createSchema()`).
@@ -61,4 +62,4 @@ No linter is configured.
 - Phase 0 done locally; the CI workflow is `.github/workflows/build.yml`.
 - `PostgresHistoryStore` never run against a database.
 
-Steps 1.1 and 1.2 are done (go), and 1.3 to 1.5 are done. Next in phase 1: add tracing to an existing graph with one declaration of edges (1.6).
+Steps 1.1 and 1.2 are done (go), and 1.3 to 1.6 are done. Left in phase 1: the ADK compaction spike (1.7), the Bedrock spike (1.8, needs AWS access) and publishing (1.9).
