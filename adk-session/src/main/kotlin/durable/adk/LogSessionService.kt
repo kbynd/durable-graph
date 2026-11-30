@@ -25,10 +25,12 @@ import io.reactivex.rxjava3.core.Maybe
 import io.reactivex.rxjava3.core.Single
 import java.time.Clock
 import java.time.Instant
+import java.util.Collections
 import java.util.Optional
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
+import java.util.concurrent.ThreadLocalRandom
 
 /**
  * An ADK session service whose only storage is the append-only event log, with
@@ -49,6 +51,10 @@ import java.util.concurrent.ConcurrentMap
  *   that made it, not atomically with it. Concurrent changes: the last one wins.
  * - [deleteSession] is not supported: erase conversations with [durable.Cleanup].
  * - [listSessions] needs a store that is also a [RunCatalog].
+ *
+ * **User context.** [userState] and [updateUserState] read and change a user's
+ * shared state without a session. Their keys have no `user:` prefix; sessions
+ * and agents see the same entries with it.
  *
  * **Whose data.** With a conversation registry in [conversations], each session,
  * and each user's shared state, is recorded as belonging to [subjectOf] its user:
@@ -169,6 +175,71 @@ class LogSessionService(
     override fun deleteSession(appName: String, userId: String, sessionId: String): Completable =
         Completable.error(UnsupportedOperationException("The event log is append-only: erase with durable.Cleanup"))
 
+    /**
+     * The user's state, which all their sessions share, as it is in the log now:
+     * what is meant to outlast one conversation. Keys have no `user:` prefix.
+     * Empty if there is none. Reads the user's whole state log.
+     */
+    fun userState(appName: String, userId: String): Map<String, Any> =
+        foldUserState(store.read(sharedLog(State.USER_PREFIX, appName, userId)))
+
+    /**
+     * Sets the entries of [changes] in the user's state, removing those whose
+     * value is null, and returns the new state. Other entries stay. Values are
+     * stored as JSON, and read back as JSON types: objects as maps.
+     */
+    fun updateUserState(appName: String, userId: String, changes: Map<String, Any?>): Map<String, Any> =
+        updateUserState(appName, userId) { changes }
+
+    /**
+     * As above, with changes worked out from the current state, for a new value
+     * that depends on the old one, such as adding to a list. If someone else
+     * writes in between, [change] is called again with what they left.
+     *
+     * Sessions already loaded see the change when they are loaded again.
+     */
+    fun updateUserState(
+        appName: String,
+        userId: String,
+        change: (Map<String, Any>) -> Map<String, Any?>,
+    ): Map<String, Any> {
+        val log = sharedLog(State.USER_PREFIX, appName, userId)
+        repeat(UPDATE_ATTEMPTS) { attempt ->
+            val events = store.read(log)
+            val current = foldUserState(events)
+            val changes = change(Collections.unmodifiableMap(current))
+            if (changes.isEmpty()) return current
+            changes.keys.forEach { key ->
+                require(key.isNotBlank() && PREFIXES.none { key.startsWith(it) }) {
+                    "give user state keys without a prefix, not \"$key\""
+                }
+            }
+            val payload = encodeState(changes.mapKeys { State.USER_PREFIX + it.key })
+            recordUserState(appName, userId, log)
+            try {
+                val position = events.lastOrNull()?.let { it.seq + 1 } ?: 0
+                store.append(log, position, listOf(NewEvent(Kind.SHARED_STATE, payload = payload)))
+                return foldUserState(store.read(log))
+            } catch (e: LogErasedException) {
+                throw e
+            } catch (e: ConcurrencyException) {
+                // Random, growing pause so that writers stop colliding.
+                Thread.sleep(ThreadLocalRandom.current().nextLong(1 + minOf(attempt, 20).toLong()))
+            }
+        }
+        throw ConcurrencyException("user $userId: no update succeeded in $UPDATE_ATTEMPTS attempts")
+    }
+
+    private fun foldUserState(events: List<WorkflowEvent>): Map<String, Any> {
+        val state = LinkedHashMap<String, Any>()
+        events.filter { it.kind == Kind.SHARED_STATE }.forEach { applyState(state, stateOf(it)) }
+        return state.mapKeys { it.key.removePrefix(State.USER_PREFIX) }
+    }
+
+    private fun recordUserState(appName: String, userId: String, log: String) {
+        conversations?.register(log, subjectOf(appName, userId), clock.instant(), shared = true)
+    }
+
     /** The newest event ADK knows about, read without loading the whole log where possible. */
     private fun newestEvent(log: String): WorkflowEvent? {
         val latest = listOfNotNull(store.latest(log, Kind.SESSION_EVENT), store.latest(log, Kind.CONTEXT_COMPACTED))
@@ -199,16 +270,12 @@ class LogSessionService(
         delta.entries.groupBy { sharedScope(it.key)!! }.forEach { (scope, entries) ->
             val change = NewEvent(Kind.SHARED_STATE, payload = encodeState(entries.associate { it.key to it.value }))
             val log = sharedLog(scope, appName, userId)
-            if (scope == State.USER_PREFIX) {
-                conversations?.let {
-                    it.register(log, subjectOf(appName, userId), clock.instant(), shared = true)
-                }
-            }
+            if (scope == State.USER_PREFIX) recordUserState(appName, userId, log)
             store.appendRetrying(log, listOf(change))
         }
     }
 
-    private fun encodeState(state: Map<String, Any>): String = json.writeValueAsString(state)
+    private fun encodeState(state: Map<String, Any?>): String = json.writeValueAsString(state)
 
     private fun applyState(target: MutableMap<String, Any>, delta: Map<String, Any?>) {
         delta.forEach { (key, value) ->
@@ -272,5 +339,7 @@ class LogSessionService(
 
     private companion object {
         val REMOVED_MARKER: String = ObjectMapper().convertValue(State.REMOVED, String::class.java)
+        val PREFIXES = listOf(State.APP_PREFIX, State.USER_PREFIX, State.TEMP_PREFIX)
+        const val UPDATE_ATTEMPTS = 50
     }
 }
