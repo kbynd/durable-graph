@@ -20,7 +20,8 @@ import java.time.Duration
  *
  * - `DURABLE_MODEL`: `openai` or `ollama`
  * - `DURABLE_MODEL_NAME`: optional
- * - for OpenAI, `OPENAI_API_KEY`, or `OPENAI_API_KEY_FILE` naming a file that holds it
+ * - for OpenAI, `OPENAI_API_KEY`, or `OPENAI_API_KEY_FILE` naming a file that holds
+ *   it, or an `OPENAI_API_KEY=` line in `.env` at the root of the project
  * - for Ollama, optionally `OLLAMA_BASE_URL`
  */
 object Models {
@@ -56,9 +57,7 @@ object Models {
     /** Never log or put in a message what this returns, or the lines of the file it reads. */
     private fun openAiKey(): String {
         System.getenv("OPENAI_API_KEY")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        val path = checkNotNull(System.getenv("OPENAI_API_KEY_FILE")) {
-            "Set OPENAI_API_KEY, or OPENAI_API_KEY_FILE to a file holding the key"
-        }
+        val path = System.getenv("OPENAI_API_KEY_FILE") ?: return keyFromEnvFile()
         val file = File(path.replaceFirst(Regex("^~(?=/)"), System.getProperty("user.home")))
         val text = try {
             file.readText()
@@ -75,6 +74,22 @@ object Models {
             "No OpenAI key found in the file named by OPENAI_API_KEY_FILE"
         }
     }
+
+    /** Tests run in the module's folder, so the project's `.env` is one level up. */
+    private fun keyFromEnvFile(): String {
+        val file = File("../.env")
+        val line = if (file.isFile) {
+            file.readLines().firstOrNull { it.trim().removePrefix("export ").startsWith("OPENAI_API_KEY=") }
+        } else {
+            null
+        }
+        val key = line?.substringAfter('=')?.trim()?.trim('"', '\'')
+        check(!key.isNullOrEmpty()) {
+            "Set OPENAI_API_KEY in the environment or in .env at the project root, " +
+                "or OPENAI_API_KEY_FILE to a file holding the key"
+        }
+        return key
+    }
 }
 
 /** Counts the requests that reach the model, and keeps the text of the newest. */
@@ -87,8 +102,14 @@ class CountingLlm(private val delegate: BaseLlm) : BaseLlm(delegate.model()) {
     var lastRequestText = ""
         private set
 
+    /** The system instruction of the newest request that named the user, which a summariser's does not. */
+    @Volatile
+    var lastAgentInstruction = ""
+        private set
+
     override fun generateContent(llmRequest: LlmRequest, stream: Boolean): Flowable<LlmResponse> {
         calls++
+        llmRequest.getSystemInstructions().joinToString("\n").takeIf { "user's" in it }?.let { lastAgentInstruction = it }
         lastRequestText = llmRequest.contents().joinToString("\n") { it.text().orEmpty() }
         return delegate.generateContent(llmRequest, stream)
     }

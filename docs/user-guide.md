@@ -517,7 +517,7 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 - `app:` and `user:` state is shared. It is saved just after the event that changed it, not atomically.
 - `deleteSession` is not supported: [erase](#deleting-user-data) conversations instead.
 - Every load reads the whole session log.
-- Tested with a scripted model only, not a real one.
+- Tested with a scripted model, `gpt-4o-mini` and a small local model: see the [model tests](../model-tests/README.md).
 
 ## Long-term user context
 
@@ -559,6 +559,14 @@ val context = state.value<Map<String, Any>>(USER_CONTEXT_KEY).orElse(emptyMap())
 ### In an ADK agent
 
 An agent's session already includes the user state. Name an entry in the instruction as `{user:name}`, or `{user:language?}` if it may be missing.
+
+**Say that the value is current.** After a value changes, the old one is still in the conversation. Wording such as this helps the model choose:
+
+```
+Current record, which replaces anything said earlier in the conversation: the user's delivery city is {user:city}.
+```
+
+In [our tests](../model-tests/README.md), `gpt-4o-mini` followed the new value with or without it. A small local model followed it 6 times in 6 with this wording and 3 in 6 without, and once in 6 gave the old value after the earlier turns were summarised. Test with the model you will use.
 
 ### When the context changes
 

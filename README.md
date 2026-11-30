@@ -49,6 +49,6 @@ Requires JDK 17. Tests download Postgres binaries and run their own server; no D
 ## Status
 
 - Nothing is published.
-- Tested with LangGraph4j 1.9.10, ADK 1.15.0 and Postgres 17. The ADK tests use a scripted model.
+- Tested with LangGraph4j 1.9.10, ADK 1.15.0 and Postgres 17. The ADK tests use a scripted model; [opt-in tests](model-tests/README.md) have run against OpenAI and a local model.
 - The runner has been tested on one machine, with no load target. It cannot cancel a run.
 - Every node must be traced for parents to be right.

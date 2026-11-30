@@ -9,3 +9,6 @@ bin/
 *-Key
 *.key
 key-for-adk
+.env
+.env.*
+!.env.example
