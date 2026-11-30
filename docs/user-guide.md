@@ -371,7 +371,26 @@ Only the graph's own nodes are checked. A run whose next node is missing **insid
 
 ### Pauses and approvals
 
-A run that LangGraph4j interrupts is left `WAITING`. Wake it, optionally with a state update:
+A run that LangGraph4j interrupts is left `WAITING`. Answer it with a **signal** that carries a state update:
+
+```kotlin
+val result = runner.signal("order-42", signalId = webhook.eventId, update = mapOf("approved" to true), node = "ship")
+```
+
+| Result | Meaning | A webhook handler should |
+| --- | --- | --- |
+| `DELIVERED` | Recorded. The run goes on with the update | Acknowledge |
+| `DUPLICATE` | This id was already recorded. Nothing changed | Acknowledge |
+| `NOT_WAITING` | The run cannot take it. Nothing was recorded | Check `status(runId)`: ask for redelivery if the pause may still come, otherwise drop it |
+
+- **One effect per id**, for the life of the run's log, from any process: after the run has paused again or finished too.
+- **A pause takes one signal.** A second one, with another id, is `NOT_WAITING`.
+- **Name the pause** with `node`, the node the run will go on to. Without it, a signal never delivered to an earlier pause can answer a later one.
+- **Signals are not stored for later.** One that arrives before the run has paused is `NOT_WAITING`, so the sender must try again. A node that asks for approval should expect a quick answer to come too early.
+- If `signal` throws, call it again with the same id.
+- The library receives no webhooks itself: call `signal` from your handler.
+
+`wake` does the same without an id, for a person or a script acting once. Use one or the other for a given pause.
 
 ```kotlin
 runner.wake("order-42", mapOf("approved" to true))
@@ -391,13 +410,13 @@ val runner = Runner(
     app, saver, store, queue,
     timers = { node, state ->
         if (node == "escalate") Timer(Instant.parse(state.value<String>("deadline").get()), mapOf("approved" to false))
-        else null   // wait for wake
+        else null   // wait for a signal
     },
 )
 ```
 
 - It is given the node the run will go on to, and the state at the pause. Return a `Timer` with the time and an optional state update, or null.
-- The run is `SLEEPING` until then. `wake` before the time goes on at once, with your update, and **the timer's update is not applied**.
+- The run is `SLEEPING` until then. A signal or `wake` before the time goes on at once, with your update, and **the timer's update is not applied**.
 - The timer is **recorded in the log** when set and when it fires. It fires once: a time that passes while no runner is running fires when one starts.
 - The first timer recorded for a pause stands. Derive the time from state where you can: if a runner stops before recording it, the policy is asked again, and "an hour from now" then means a later hour. A node that interrupts itself again starts a new pause.
 - Timers are checked every `pollEvery`, so one fires up to that late, later if every worker is busy.

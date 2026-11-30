@@ -18,7 +18,7 @@ import kotlin.test.assertTrue
 
 /**
  * Database errors and lost heartbeats, as in [ChaosTest], while nodes throw and
- * are retried, runs sleep on timers or wait to be woken, and some are erased.
+ * are retried, runs sleep on timers or wait for a signal, and some are erased.
  */
 class FullChaosTest {
     private val failures = AtomicInteger()
@@ -54,7 +54,8 @@ class FullChaosTest {
             runs.forEach { pool.first().runner.submit(it, chaosInput(it), subject(it)) }
             pool.forEach { it.runner.start() }
             await("every run to be done", 120) {
-                pool.first().runner.wakeWaiting(b.queue, runs - erased.toSet())
+                // From any of them, as signals arrive at any process.
+                pool.random().runner.signalWaiting(b.queue, runs - erased.toSet())
                 // Erased once under way, at whatever point they have reached.
                 val started = doomed.firstOrNull { b.store.nextSeq(it) > 1 }
                 if (started != null && oneIn(3)) {
@@ -80,7 +81,7 @@ class FullChaosTest {
         assertTrue(failures.get() > 0, "no database chaos happened")
         assertTrue(thrown.get() > 0, "no node threw")
         val kinds = (runs - erased.toSet()).flatMap { b.store.kinds(it) }.toSet()
-        assertTrue(kinds.containsAll(listOf(Kind.RUN_FAILED, Kind.TIMER_SET, Kind.TIMER_FIRED, Kind.RUN_WOKEN)), "$kinds")
+        assertTrue(kinds.containsAll(listOf(Kind.RUN_FAILED, Kind.TIMER_SET, Kind.TIMER_FIRED, Kind.SIGNAL, Kind.RUN_WOKEN)), "$kinds")
     }
 
     private fun inMemory(compiled: Boolean) = listOf(1, 4, 16).forEach {

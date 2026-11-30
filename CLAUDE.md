@@ -59,6 +59,7 @@ No linter is configured.
 - `addTracing` changes the graph's node set through `StateGraph.reduce` and must not wrap compiled subgraph actions (the engine checks their type). A wrapper must keep `InterruptibleAction`.
 - A session has its own log: another writer on a run's log would make the checkpoint saver's position stale. Node results are appended through the saver for the same reason.
 - Graph versions are not compared. `Runner` hands back a run whose saved next node its graph lacks, before claiming its log and again after; keep both checks. The lookup (`NodeLookup.kt`) sits in LangGraph4j's package.
+- A signal is a `SIGNAL` event appended in one batch with its `RUN_WOKEN`, so ids are deduplicated from the log. A wake with no claim after it means the pause is answered: take no other signal, and tell the queue again.
 - Timers and retry counts live in the log (`TIMER_SET`, `TIMER_FIRED`, `RUN_FAILED`); the queue only holds when a run is next due. A fired timer is a wake, a new timer drops the earlier wake, and a saved or released checkpoint restarts the retry count.
 - The saver's methods for a claimed run (`recordTimer`, `recordFailure`) never reload a run it gave up.
 - Pass LangGraph4j a shared `emitterExecutor` (the runner does): without one, 1.9.10 starts a thread pool per invocation and tests with many runs exhaust the process's threads.
@@ -74,7 +75,7 @@ No linter is configured.
 - ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
 - Anything stored in graph state must be `Serializable` (default serialiser).
-- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`, `timer1`, `fail1`).
+- Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`, `timer1`, `fail1`, `sig1`).
 
 ## Decisions already made
 
@@ -92,5 +93,5 @@ No linter is configured.
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
-- Phase 3: steps 3.1 to 3.4 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: signals beyond wake. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
+- Phase 3 is done, with 3.6 as hand-back rather than refusal. Signals (3.5) are `Runner.signal`; early signals are refused, not stored. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
 - Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.

@@ -127,13 +127,17 @@ fun chaosWorker(
     conversations = conversations, subgraphs = if (compiled) mapOf(SUB to SubgraphStart("X")) else emptyMap(),
 ) { chaosGraph(it, compiled, onCall) }
 
-/** Wakes the runs that wait for it. A failure is tried again the next time round. */
-fun Runner<AgentState>.wakeWaiting(queue: RunQueue, runIds: Collection<String>) {
-    queue.statuses(runIds).filterValues { it == RunStatus.WAITING }.keys.forEach {
+/**
+ * Signals the runs that wait for it, and now and then any other, as a sender that
+ * delivers again would. A failure is tried again the next time round.
+ */
+fun Runner<AgentState>.signalWaiting(queue: RunQueue, runIds: Collection<String>) {
+    val statuses = queue.statuses(runIds)
+    runIds.filter { isManual(it) && (statuses[it] == RunStatus.WAITING || oneIn(20)) }.forEach {
         try {
-            wake(it, mapOf(VISITS to listOf("woken")))
+            signal(it, "approve-$it", mapOf(VISITS to listOf("signalled")))
         } catch (e: SQLException) {
-            // Chaos: the wake may or may not have been recorded.
+            // Chaos: the signal may or may not have been recorded.
         }
     }
 }
@@ -150,6 +154,8 @@ class Expected(private val steps: List<String?>, private val visits: List<String
         assertEquals(steps, store.steps(runId), "$runId steps")
         // The branches of a parallel group may be merged in either order.
         assertEquals(visits, store.lastVisits(runId).sorted(), "$runId visits")
+        // However often it was delivered, a signal is recorded once.
+        assertEquals(if (isManual(runId)) 1 else 0, store.kinds(runId).count { it == Kind.SIGNAL }, "$runId signals")
         val keys = calls.filter { it.runId == runId }.groupBy({ it.node }, { it.key })
         assertEquals(setOf("A", "B", "C", "D", "X", "Y", "E"), keys.keys, "$runId nodes")
         keys.forEach { (node, used) -> assertEquals(1, used.toSet().size, "$runId $node used one key: ${used.toSet()}") }
@@ -173,14 +179,14 @@ fun expectedRuns(compiled: Boolean): Map<Boolean, Expected> {
         ids.forEach { runner.submit(it, chaosInput(it)) }
         runner.start()
         await("the reference runs") {
-            runner.wakeWaiting(b.queue, ids)
+            runner.signalWaiting(b.queue, ids)
             ids.all { b.queue.status(it) == RunStatus.DONE }
         }
     }
     return ids.associate { id ->
         isManual(id) to Expected(b.store.steps(id), b.store.lastVisits(id).sorted())
     }.also {
-        check(b.store.lastVisits("r0").count { v -> v == "woken" } == 1)
+        check(b.store.lastVisits("r0").count { v -> v == "signalled" } == 1)
         check(b.store.lastVisits("r1").count { v -> v == "timer" } == 1)
     }
 }

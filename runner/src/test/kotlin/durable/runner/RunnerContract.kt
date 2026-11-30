@@ -12,6 +12,7 @@ import durable.postgres.PostgresConversationRegistry
 import durable.postgres.PostgresRunQueue
 import durable.NewEvent
 import durable.RunCatalog
+import durable.RunInfo
 import durable.RunQueue
 import durable.RunStatus
 import durable.saver.EventLogCheckpointSaver
@@ -320,6 +321,236 @@ abstract class RunnerContract {
         w.drive("r", RunStatus.DONE)
         assertEquals(listOf("A", "B", "C"), called("r"))
         assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    private fun HistoryStore.signals(runId: String) = kinds(runId).count { it == Kind.SIGNAL }
+
+    private fun visit(name: String) = mapOf<String, Any>(VISITS to listOf(name))
+
+    @Test
+    fun `a signal resumes a paused run once, however often it is delivered`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "approval-1", visit("approved")))
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", "approval-1", visit("again")))
+        w.drive("r", RunStatus.DONE)
+        val log = b.store.read("r")
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", "approval-1", visit("late")))
+
+        assertEquals(log, b.store.read("r"), "a duplicate writes nothing")
+        assertEquals(1, b.store.signals("r"))
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "approval-2"), "finished")
+    }
+
+    private fun twoPauses(b: Backend) =
+        worker(b.store, b.queue) { chain(it, calls::add) { interruptBefore("B", "C") } }.tracked()
+
+    @Test
+    fun `a signal delivered again does not answer the next pause`() {
+        val b = newBackend()
+        val w = twoPauses(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        w.runner.signal("r", "first", visit("one"))
+        w.drive("r", RunStatus.WAITING)
+        val log = b.store.read("r")
+
+        // Also from a process that never ran it.
+        val other = twoPauses(b)
+        assertEquals(SignalResult.DUPLICATE, other.runner.signal("r", "first", visit("one")))
+        assertEquals(RunStatus.WAITING, w.runner.status("r")!!.status)
+        assertEquals(log, b.store.read("r"))
+
+        assertEquals(SignalResult.DELIVERED, other.runner.signal("r", "second", visit("two")))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "one", "B", "two", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a signal naming a node is taken only at that node's pause`() {
+        val b = newBackend()
+        val w = twoPauses(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        val log = b.store.read("r")
+
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "s", visit("early"), node = "C"))
+        assertEquals(log, b.store.read("r"))
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "t", visit("one"), node = "B"))
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "u", visit("stale"), node = "B"))
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "s", visit("two"), node = "C"))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "one", "B", "two", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a signal that arrives before the pause is refused and can be sent again`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "s"), "never submitted")
+        assertEquals(emptyList(), b.store.read("r"))
+        w.runner.submit("r")
+        val log = b.store.read("r")
+
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "s", visit("approved")))
+        assertEquals(log, b.store.read("r"))
+
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "s", visit("approved")))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    /** The queue cannot be told of the first wake. */
+    private class LosesFirstWake(private val queue: RunQueue) : RunQueue by queue {
+        private val lost = AtomicBoolean(false)
+        override fun wake(runId: String): Boolean {
+            if (!lost.getAndSet(true)) throw SQLException("gone")
+            return queue.wake(runId)
+        }
+    }
+
+    @Test
+    fun `a signal recorded but never queued is finished by delivering it again`() {
+        val b = newBackend()
+        val w = pausedBefore(b, LosesFirstWake(b.queue))
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertFailsWith<SQLException> { w.runner.signal("r", "s", visit("approved")) }
+        assertEquals(RunStatus.WAITING, w.runner.status("r")!!.status)
+
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", "s", visit("approved")))
+
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
+    fun `a pause with an answer takes no other signal`() {
+        val b = newBackend()
+        val w = pausedBefore(b, LosesFirstWake(b.queue))
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertFailsWith<SQLException> { w.runner.signal("r", "yes", visit("yes")) }
+        val log = b.store.read("r")
+
+        // It also tells the queue of the answer it found.
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "no", visit("no")))
+
+        assertEquals(log, b.store.read("r"))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "yes", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    /** Runs [first] once, just before the first status is read. */
+    private class Overtaken(private val queue: RunQueue, private val first: () -> Unit) : RunQueue by queue {
+        private val done = AtomicBoolean(false)
+        override fun get(runId: String): RunInfo? {
+            if (!done.getAndSet(true)) first()
+            return queue.get(runId)
+        }
+    }
+
+    @Test
+    fun `a delivery overtaken by the same signal is a duplicate`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        // After this caller has read the log, and before it reads the status.
+        val slow = pausedBefore(b, Overtaken(b.queue) { w.runner.signal("r", "s", visit("approved")) })
+
+        assertEquals(SignalResult.DUPLICATE, slow.runner.signal("r", "s", visit("approved")))
+
+        assertEquals(1, b.store.signals("r"))
+    }
+
+    private fun together(count: Int, deliver: (Int) -> SignalResult): List<SignalResult> {
+        val threads = Executors.newFixedThreadPool(count)
+        try {
+            val start = Gate()
+            val results = (0 until count).map { n -> threads.submit<SignalResult> { start.pass(); deliver(n) } }
+            start.open()
+            return results.map { it.get(60, TimeUnit.SECONDS) }
+        } finally {
+            threads.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `of many deliveries at once, one is taken`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        repeat(10) { round ->
+            // Odd rounds send the same signal, even ones signals that compete for the pause.
+            val same = round % 2 == 1
+            val id = "r$round"
+            w.runner.submit(id)
+            w.drive(id, RunStatus.WAITING)
+
+            val results = together(8) { w.runner.signal(id, if (same) "s" else "s$it", visit("approved")) }
+
+            assertEquals(1, results.count { it == SignalResult.DELIVERED }, "$results")
+            val refused = if (same) SignalResult.DUPLICATE else SignalResult.NOT_WAITING
+            assertEquals(7, results.count { it == refused }, "$results")
+            assertEquals(1, b.store.signals(id))
+            w.drive(id, RunStatus.DONE)
+            assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits(id))
+        }
+    }
+
+    @Test
+    fun `a signal sent again does not resume a node that has interrupted itself again`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { saver -> approvalGraph(saver, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "not-yet"))
+        w.drive("r", RunStatus.WAITING)
+        val log = b.store.read("r")
+
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", "not-yet"))
+        assertEquals(RunStatus.WAITING, w.runner.status("r")!!.status)
+        assertEquals(log, b.store.read("r"))
+
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "yes", mapOf("approved" to true)))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A"), called("r"))
+    }
+
+    @Test
+    fun `long signal ids are told apart, and an id must be usable`() {
+        val b = newBackend()
+        val w = twoPauses(b)
+        val long = "event-".repeat(200)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", long + "1"))
+        w.drive("r", RunStatus.WAITING)
+
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", long + "1"))
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", long + "2"))
+        assertFailsWith<IllegalArgumentException> { w.runner.signal("r", " ") }
+        assertFailsWith<IllegalArgumentException> { w.runner.signal("r", "two\nlines") }
+    }
+
+    @Test
+    fun `an erased run takes no signal`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+        w.runner.signal("r", "s")
+        (b.store as ErasableStore).erase("r")
+
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "s"))
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "t"))
+        assertEquals(emptyList(), b.store.read("r"))
     }
 
     @Test

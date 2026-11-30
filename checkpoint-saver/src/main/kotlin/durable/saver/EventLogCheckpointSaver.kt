@@ -48,6 +48,20 @@ class ClaimedRun(
 )
 
 /**
+ * What a run's log says about delivering a signal to it, as read up to
+ * [nextSeq]. [delivered] means this signal is already in it. [woken] means a
+ * wake is in it that no worker has claimed the run since. [nextNode] is where the
+ * latest checkpoint goes on, if there is one.
+ */
+class SignalPoint(
+    val nextSeq: Long,
+    val delivered: Boolean,
+    val woken: Boolean,
+    val nextNode: String?,
+    internal val checkpointId: String?,
+)
+
+/**
  * A LangGraph4j checkpoint saver whose only storage is the append-only event
  * log. The thread id is the run id.
  *
@@ -177,8 +191,37 @@ class EventLogCheckpointSaver<S : AgentState>(
      */
     fun recordWake(runId: String, expectedNextSeq: Long, update: Map<String, Any>) {
         val latest = checkNotNull(load(runId).current.firstOrNull()) { "run $runId has no checkpoint to wake" }
-        val payload = "$WAKE_FORMAT\n${latest.id()}\n${serializer.writeDataAsString(update)}"
-        store.append(runId, expectedNextSeq, listOf(NewEvent(Kind.RUN_WOKEN, payload = payload)))
+        store.append(runId, expectedNextSeq, listOf(wake(latest.id(), update)))
+    }
+
+    private fun wake(checkpointId: String, update: Map<String, Any>) = NewEvent(
+        Kind.RUN_WOKEN,
+        payload = "$WAKE_FORMAT\n$checkpointId\n${serializer.writeDataAsString(update)}",
+    )
+
+    /** What to decide from before [recordSignal]. Changes nothing, held runs included. */
+    fun signalPoint(runId: String, signalId: String): SignalPoint {
+        val folded = load(runId)
+        val latest = folded.current.firstOrNull()
+        return SignalPoint(
+            nextSeq = folded.nextSeq,
+            delivered = folded.signals.any { it.value == signalId },
+            woken = folded.woken,
+            nextNode = latest?.nextNodeId(),
+            checkpointId = latest?.id(),
+        )
+    }
+
+    /**
+     * Records a signal and the wake it causes in one append, as [recordWake]
+     * does, at the position [at] was read. Throws [ConcurrencyException] if the log
+     * has moved on: read the point again. A signal id must not contain newlines.
+     */
+    fun recordSignal(runId: String, at: SignalPoint, signalId: String, update: Map<String, Any>) {
+        require('\n' !in signalId) { "a signal id must not contain newlines" }
+        val checkpointId = checkNotNull(at.checkpointId) { "run $runId has no checkpoint to signal" }
+        val signal = NewEvent(Kind.SIGNAL, payload = "$SIGNAL_FORMAT\n$signalId")
+        store.append(runId, at.nextSeq, listOf(signal, wake(checkpointId, update)))
     }
 
     private fun read(data: String): Map<String, Any> = serializer.readDataFromString(data).data()
@@ -430,6 +473,10 @@ class EventLogCheckpointSaver<S : AgentState>(
         val wakes: Map<String, Lazy<String>>,
         val timers: Map<String, SetTimer>,
         val failures: Int,
+        /** The ids of every signal in the log. */
+        val signals: List<Lazy<String>>,
+        /** Whether a wake follows the last claim. */
+        val woken: Boolean,
     )
 
     private class SetTimer(val at: Instant, val update: Lazy<String>)
@@ -450,6 +497,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         val wakes = HashMap<String, Lazy<String>>()
         val timers = HashMap<String, SetTimer>()
         var failures = 0
+        val signals = mutableListOf<Lazy<String>>()
+        var woken = false
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
@@ -480,11 +529,17 @@ class EventLogCheckpointSaver<S : AgentState>(
                     check(parts.fields[0] == CLAIM_FORMAT) { "run ${e.runId} #${e.seq}: unknown claim format ${parts.fields[0]}" }
                     val epoch = parts.fields[1].toLong()
                     if (epoch >= (claim?.epoch ?: epoch)) claim = Claim(epoch, parts.rest.value)
+                    woken = false
+                }
+                // Only ours: applications and tests may have written other signals.
+                Kind.SIGNAL -> if (e.payload?.startsWith("$SIGNAL_FORMAT\n") == true) {
+                    signals.add(parts(e, headsOnly, count = 2).rest)
                 }
                 Kind.RUN_WOKEN, Kind.TIMER_FIRED -> {
                     val parts = parts(e, headsOnly, count = 3)
                     check(parts.fields[0] == WAKE_FORMAT) { "run ${e.runId} #${e.seq}: unknown wake format ${parts.fields[0]}" }
                     wakes[parts.fields[1]] = parts.rest
+                    if (e.kind == Kind.RUN_WOKEN) woken = true
                 }
                 Kind.TIMER_SET -> {
                     val parts = parts(e, headsOnly, count = 4)
@@ -501,7 +556,8 @@ class EventLogCheckpointSaver<S : AgentState>(
                 else -> Unit
             }
         }
-        return Folded(events.lastOrNull()?.let { it.seq + 1 } ?: 0, current, released, results, claim, wakes, timers, failures)
+        val nextSeq = events.lastOrNull()?.let { it.seq + 1 } ?: 0
+        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -568,6 +624,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         const val WAKE_FORMAT = "wake1"
         const val TIMER_FORMAT = "timer1"
         const val FAILURE_FORMAT = "fail1"
+        const val SIGNAL_FORMAT = "sig1"
         const val RETRYING = "retry"
         const val GIVEN_UP = "final"
 
