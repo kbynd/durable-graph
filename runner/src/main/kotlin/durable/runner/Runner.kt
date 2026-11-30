@@ -53,6 +53,22 @@ interface RunnerListener {
     fun pollFailed(cause: Throwable) {}
 }
 
+/** What [Runner.signal] did with a signal. */
+enum class SignalResult {
+    /** It was recorded, and the run goes on with its update. */
+    DELIVERED,
+
+    /** A signal with this id was recorded before. Nothing changed. */
+    DUPLICATE,
+
+    /**
+     * The run is not at a pause that can take it: it is not paused (yet, or any
+     * more), its pause already has an answer, or it is paused elsewhere than
+     * asked. Nothing was recorded, so the signal can be sent again.
+     */
+    NOT_WAITING,
+}
+
 /**
  * Runs a graph's runs: claims those that need a worker, resumes each from its
  * checkpoint, and keeps its lease alive while the graph runs. Start any number of
@@ -89,7 +105,7 @@ interface RunnerListener {
  * another `emitterExecutor`; it must not limit how many tasks run at once below
  * what [concurrency] runs and their compiled subgraphs need.
  *
- * **Pauses.** A run that LangGraph4j interrupts is left waiting until [wake].
+ * **Pauses.** A run that LangGraph4j interrupts is left waiting until [signal] or [wake].
  * LangGraph4j does not repeat an `interruptBefore` or `interruptAfter` pause
  * when it resumes, so the runner checks for them itself and a crash cannot skip
  * one. It does not check the pauses of compiled subgraphs.
@@ -165,6 +181,9 @@ class Runner<S : AgentState>(
      * retries a failed one, which takes no update. Waking a sleeping run sets its
      * timer aside. False if the run is none of these, including when someone else
      * woke it first.
+     *
+     * For something that may be delivered more than once, such as an approval or a
+     * webhook, use [signal].
      */
     fun wake(runId: String, update: Map<String, Any> = emptyMap()): Boolean {
         // Read first: a claim made after the status is read moves the log on, and the append fails.
@@ -186,6 +205,55 @@ class Runner<S : AgentState>(
             }
             else -> false
         }
+    }
+
+    /**
+     * Lets a waiting or sleeping run go on with [update], once for each
+     * [signalId]: delivering the same one again changes nothing, however much
+     * later, even if the run has paused again or finished. A pause takes one
+     * signal. Take the id from whatever is being delivered, such as a webhook's
+     * event id. Safe to call from any process, and again after it throws.
+     *
+     * With [node], the signal is taken only if the run will go on to that node, so
+     * that one meant for an earlier pause cannot answer a later one.
+     *
+     * Signals are not kept for later: one that arrives before the run has paused
+     * is [SignalResult.NOT_WAITING], and its sender should try again.
+     */
+    fun signal(
+        runId: String,
+        signalId: String,
+        update: Map<String, Any> = emptyMap(),
+        node: String? = null,
+    ): SignalResult {
+        require(signalId.isNotBlank() && '\n' !in signalId) { "a signal needs an id without newlines" }
+        repeat(SIGNAL_ATTEMPTS) {
+            // The log first: a claim made after the status is read moves it on, and the append fails.
+            val at = saver.signalPoint(runId, signalId)
+            val status = queue.get(runId)?.status
+            val paused = status == RunStatus.WAITING || status == RunStatus.SLEEPING
+            if (at.delivered || at.woken) {
+                // Recorded, but the queue was perhaps never told.
+                if (paused && at.woken) queue.wake(runId)
+                return if (at.delivered) SignalResult.DUPLICATE else SignalResult.NOT_WAITING
+            }
+            if (!paused || at.nextNode == null || node != null && node != at.nextNode) {
+                // The status may be newer than the log: another caller may have just delivered this one.
+                val overtaken = store.nextSeq(runId) != at.nextSeq && saver.signalPoint(runId, signalId).delivered
+                return if (overtaken) SignalResult.DUPLICATE else SignalResult.NOT_WAITING
+            }
+            try {
+                saver.recordSignal(runId, at, signalId, update)
+            } catch (e: LogErasedException) {
+                return SignalResult.NOT_WAITING
+            } catch (e: ConcurrencyException) {
+                // Something else was written, perhaps this signal by another caller: look again.
+                return@repeat
+            }
+            queue.wake(runId)
+            return SignalResult.DELIVERED
+        }
+        throw ConcurrencyException("run $runId: its log kept changing while signalling it")
     }
 
     fun status(runId: String): RunInfo? = queue.get(runId)
@@ -390,6 +458,7 @@ class Runner<S : AgentState>(
 
     private companion object {
         val LONGEST_SLEEP: Duration = Duration.ofDays(366)
+        const val SIGNAL_ATTEMPTS = 20
     }
 
     private fun daemons(name: String, numbered: Boolean = false): ThreadFactory {

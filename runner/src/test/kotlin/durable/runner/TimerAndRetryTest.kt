@@ -365,4 +365,22 @@ class TimerAndRetryTest {
         far.runner.poll()
         await("the run to sleep again") { backend.queue.get("far")!!.let { it.epoch == 2L && it.status == RunStatus.SLEEPING } }
     }
+
+    @Test
+    fun `a signal sets a sleeping run's timer aside`() {
+        val w = pausing({ _, _ -> Timer(clock.instant() + DAY, mapOf(VISITS to listOf("timer"))) })
+        w.runner.submit("r")
+        w.step()
+        assertEquals(RunStatus.SLEEPING, w.status())
+
+        assertEquals(SignalResult.DELIVERED, w.runner.signal("r", "s", mapOf(VISITS to listOf("signal"))))
+        w.step()
+
+        assertEquals(RunStatus.DONE, w.status())
+        assertEquals(listOf("A", "signal", "B", "C"), backend.store.lastVisits("r"))
+        clock.advance(DAY)
+        assertEquals(0, w.step())
+        assertEquals(0, count(Kind.TIMER_FIRED))
+    }
+
 }

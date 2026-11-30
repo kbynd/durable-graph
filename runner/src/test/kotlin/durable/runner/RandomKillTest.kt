@@ -45,7 +45,7 @@ class RandomKillTest {
         val url = TestPostgres.newDatabaseUrl()
         val b = postgresBackend(url)
         val calls = File.createTempFile("calls", ".txt").apply { deleteOnExit() }
-        // Submits and wakes only: it is never started.
+        // Submits and signals only: it is never started.
         val client = chaosWorker(b.store, b.queue, Duration.ofSeconds(60), compiled = compiled) {}
         val runs = (0 until runCount).map { "r$it" }
         var started = 0
@@ -69,7 +69,7 @@ class RandomKillTest {
                 live.forEach { (name, child) ->
                     check(child.process.isAlive) { "$name stopped by itself: ${child.output.readText().takeLast(4000)}" }
                 }
-                client.runner.wakeWaiting(b.queue, runs)
+                client.runner.signalWaiting(b.queue, runs)
                 live.filter { it.first !in doomedAt && READY in it.second.output.readText() }.forEach { (name, _) ->
                     val after = ThreadLocalRandom.current().nextLong(100, 600)
                     doomedAt[name] = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(after)

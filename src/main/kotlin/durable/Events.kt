@@ -8,6 +8,7 @@ enum class Kind {
     NODE_SCHEDULED,
     NODE_COMPLETED,
     NODE_FAILED,
+    /** A signal delivered to a paused run, appended with the wake it caused. The payload holds its id. */
     SIGNAL,
     TIMER_FIRED,
     SNAPSHOT,
