@@ -9,7 +9,7 @@ LangGraph4j drives execution. This project plugs in around it:
 - **Durable resume.** A checkpoint saver rebuilds LangGraph4j checkpoints from the log, in memory or Postgres, and can skip finished parallel branches.
 - **Runner.** Workers lease runs from a queue, and a new owner writes a claim event so that the old one's writes are rejected. Failed nodes can be retried later, and pauses can end at a set time. Different versions of a graph can share the queue.
 - **Deleting data.** Record whose each conversation is, erase one person's, and clean up old ones on your own retention periods.
-- **Context.** An ADK session service over the same log, so ADK compaction works from it.
+- **Context.** An ADK session service over the same log, so ADK compaction works from it. What lasts between a user's conversations can be loaded into a graph.
 
 | Module | What it is |
 | --- | --- |
@@ -19,6 +19,7 @@ LangGraph4j drives execution. This project plugs in around it:
 | `checkpoint-saver` | LangGraph4j checkpoint saver over the log |
 | `runner` | Shares runs between workers |
 | `adk-session` | ADK session service over the log |
+| `graph-context` | Long-term user context in graphs |
 | `testkit` | Contract tests for stores, queues and cleanup, and a throwaway Postgres |
 | `spikes/` | Experiments that informed the modules; not for use |
 

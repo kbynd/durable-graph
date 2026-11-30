@@ -519,6 +519,69 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 - Every load reads the whole session log.
 - Tested with a scripted model only, not a real one.
 
+## Long-term user context
+
+What should outlast one conversation, such as a name or a preference, goes in the **user state**: ADK's `user:` entries, shared by all of a user's sessions. You can use it without a session:
+
+```kotlin
+sessions.updateUserState("shop", "user-1", mapOf("name" to "Ann", "language" to "en"))
+sessions.userState("shop", "user-1")                                  // {name=Ann, language=en}
+sessions.updateUserState("shop", "user-1", mapOf("language" to null)) // removes it
+
+// A value that builds on the old one: nothing written in between is lost
+sessions.updateUserState("shop", "user-1") { current ->
+    mapOf("orders" to (current["orders"] as? Int ?: 0) + 1)
+}
+```
+
+Give keys **without** the `user:` prefix. Values are stored as JSON.
+
+### In a graph
+
+The `graph-context` module has a node that loads it into graph state, and one that writes back:
+
+```kotlin
+val userOf = { state: AgentState, _: RunnableConfig -> state.value<String>("userId").orElse(null) }
+
+graph.addNode("load", loadUserContext(sessions, "shop", userId = userOf))
+graph.addNode("save", saveUserContext(sessions, "shop", userOf) { state ->
+    mapOf("lastTopic" to state.value<String>("topic").orElse(null))
+})
+
+// In a later node
+val context = state.value<Map<String, Any>>(USER_CONTEXT_KEY).orElse(emptyMap())
+```
+
+- Put the user id in the run's input. A null id loads an empty map and saves nothing.
+- The loaded context is **a copy, saved in the run's checkpoints**. A resumed run sees it as it was; load again to see later changes.
+- A save node can run again after a failure. Setting values twice is harmless, but overwrites a change made in between. Make counters safe to repeat yourself.
+
+### In an ADK agent
+
+An agent's session already includes the user state. Name an entry in the instruction as `{user:name}`, or `{user:language?}` if it may be missing.
+
+### When the context changes
+
+| Who is reading | What it sees |
+| --- | --- |
+| An ADK agent, through `{user:name}` | The value as it is when the turn starts: the session is loaded for each turn |
+| A graph node, from the loaded copy | The value as it was when the load node ran, also after a resume |
+
+So **one run can hold both**: a graph node may see an old value while an agent in the same run sees the new one.
+
+- To keep the same data throughout a run, load once.
+- Where the latest value matters, such as before a payment or after a long wait for approval, add another load node just before that step.
+
+**Do not copy every change into the session.** The user state says what is true now; session events say what happened. Changes added as messages leave old values in earlier turns and summaries, use up context, and can be blurred by compaction. Add one only when the change is **part of the conversation**, such as an address changed halfway through an order. A user who says so in chat has already recorded it; for a change made elsewhere, have your application append a short message.
+
+### Things to know
+
+- **Nothing is learned automatically**, and there is no search over past conversations. The context holds what your code or agents write.
+- Changes to the same entry overwrite each other: the last one wins.
+- Reading it reads the user's whole history of changes, which only grows. Write when something changes, not on every turn.
+- It is [erased](#deleting-user-data) with its subject. Record graph runs under **the same subject**, or the copies in their checkpoints are missed.
+- For [cleanup](#3-erase-old-conversations-on-a-schedule), reading does not count as activity: once a subject has no other conversations, context unchanged for their retention period is erased.
+
 ## Troubleshooting
 
 | Message or symptom | Cause and fix |

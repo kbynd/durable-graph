@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Kotlin library that adds a causal trace, a durable event log and ADK context to **LangGraph4j** graphs.
 
-Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `adk-session`, `testkit`, and `spikes/`.
+Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `adk-session`, `graph-context`, `testkit`, and `spikes/`.
 
 - Design note: https://claude.ai/artifact/BJWZ5nY8QZBQc2otK5Vkz5
 - Feature list and implementation plan (step numbers below refer to it): https://claude.ai/artifact/CWFX8ivfa3L6RSXAzuSsgG
@@ -36,6 +36,7 @@ No linter is configured.
 ### Checkpoint saver and sessions
 
 - `checkpoint-saver`: `EventLogCheckpointSaver` appends each checkpoint whole and a fold rebuilds them. It also stores `NODE_RESULT` events for `reusing()`, and starts or releases compiled subgraphs.
+- `graph-context`: `loadUserContext` and `saveUserContext` nodes over `LogSessionService.userState`, which is ADK's `user:` state. Searchable memory is not built.
 - Deletion (core): `ConversationRegistry` says whose each log is (`PostgresConversationRegistry`), `ErasableStore` erases, `Cleanup` applies `Retention`.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
 - `runner`: `Runner` leases runs from a `RunQueue` (`InMemoryRunQueue`; `PostgresRunQueue`; contract in `testkit`), claims the log through `saver.claim`, and resumes. The queue is mutable scheduling state; checkpoints stay in the log.
