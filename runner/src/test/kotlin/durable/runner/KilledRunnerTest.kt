@@ -39,13 +39,9 @@ class KilledRunnerTest {
         survivor.runner.submit("r")
 
         val childCalls = File.createTempFile("calls", ".txt").apply { deleteOnExit() }
-        val output = File.createTempFile("child", ".log").apply { deleteOnExit() }
-        val java = File(System.getProperty("java.home"), "bin/java").path
-        val child = ProcessBuilder(
-            java, "-cp", System.getProperty("java.class.path"), "durable.runner.KilledRunnerTestKt", url, childCalls.path,
-        ).redirectErrorStream(true).redirectOutput(output).start()
-        assertTrue(child.waitFor(90, TimeUnit.SECONDS), "child did not finish")
-        assertEquals(HALTED, child.exitValue(), output.readText())
+        val child = Child("durable.runner.KilledRunnerTestKt", listOf(url, childCalls.path))
+        assertTrue(child.process.waitFor(90, TimeUnit.SECONDS), "child did not finish")
+        assertEquals(HALTED, child.process.exitValue(), child.output.readText())
         assertEquals("doomed", b.queue.get("r")!!.owner)
 
         survivor.runner.use {

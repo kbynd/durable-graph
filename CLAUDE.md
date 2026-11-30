@@ -51,6 +51,7 @@ No linter is configured.
 - Trace step ids are never reused: `next` numbers from the highest existing id, so `cap` must keep the latest step of every stage (it may exceed `max`).
 - A parent is a declared predecessor's latest step that nothing has followed. `cap` records that in `followed` before dropping steps, and merging must keep the mark. An untraced node breaks this.
 - The saver never silently re-reads a run it already loaded: it appends at the seq it last saw.
+- Nothing may make a saver forget a run it may still be executing, or its next load reads afresh and writes after the new owner: `recordWake` leaves the run held, and a released subgraph of a held parent stays held.
 - The trace channel is not an appender: it must trim, and it must ignore ids it already holds, because a compiled subgraph returns its whole state.
 - A compiled subgraph used as a parallel branch needs `uncappedTraceChannel()`: LangGraph4j treats a trimmed list as a replacement.
 - Idempotency keys depend on step ids never repeating in a run: stage names are unique across subgraphs, and a thread id is not reused after release.
@@ -91,5 +92,5 @@ No linter is configured.
 - Phase 0 done; CI is `.github/workflows/build.yml`.
 - Phase 1: steps 1.1 to 1.7 done. Left: Bedrock spike (1.8, needs AWS) and publishing (1.9).
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
-- Phase 3: steps 3.1 to 3.4 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: signals beyond wake.
+- Phase 3: steps 3.1 to 3.4 done, 3.6 as hand-back rather than refusal, with basic wake for 3.5 and a chaos test for 3.7. Left: signals beyond wake. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
 - Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.
