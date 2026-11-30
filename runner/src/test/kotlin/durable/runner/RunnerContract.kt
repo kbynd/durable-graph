@@ -262,6 +262,31 @@ abstract class RunnerContract {
     }
 
     @Test
+    fun `a replaced worker stays rejected when its own runner wakes the run`() {
+        val b = newBackend()
+        val gate = Gate()
+        val oldEvents = Events()
+        val old = worker(b.store, Stalled(b.queue), oldEvents, SHORT) { s ->
+            chain(s, { if (it.node == "B") gate.pass() }) { interruptBefore("C") }
+        }.tracked()
+        val new = worker(b.store, b.queue) { chain(it) { interruptBefore("C") } }.tracked()
+        old.runner.submit("r")
+        old.runner.poll()
+        gate.entered.await()
+        new.drive("r", RunStatus.WAITING)
+
+        // The process whose copy of the run is out of date is the one asked to wake it.
+        assertTrue(old.runner.wake("r"))
+        new.drive("r", RunStatus.DONE)
+        val log = b.store.read("r")
+        gate.open()
+        await("the old worker to give up") { oldEvents.abandoned.isNotEmpty() }
+
+        assertEquals(log, b.store.read("r"), "the old worker wrote nothing")
+        assertEquals(listOf("A", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    @Test
     fun `a claim older than one in the log is refused`() {
         val b = newBackend()
         val w = worker(b.store, b.queue) { chain(it) }.tracked()

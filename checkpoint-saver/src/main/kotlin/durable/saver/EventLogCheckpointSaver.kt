@@ -170,12 +170,15 @@ class EventLogCheckpointSaver<S : AgentState>(
      * [update] to its state. Appends at [expectedNextSeq], so that it fails if
      * anything was written after the caller looked. The last wake of a
      * checkpoint wins.
+     *
+     * What this instance holds stays as it was, since it may still be executing a
+     * copy of the run that has been replaced: if it holds the run, [claim] or
+     * [forget] it before resuming.
      */
     fun recordWake(runId: String, expectedNextSeq: Long, update: Map<String, Any>) {
         val latest = checkNotNull(load(runId).current.firstOrNull()) { "run $runId has no checkpoint to wake" }
         val payload = "$WAKE_FORMAT\n${latest.id()}\n${serializer.writeDataAsString(update)}"
         store.append(runId, expectedNextSeq, listOf(NewEvent(Kind.RUN_WOKEN, payload = payload)))
-        forget(runId)
     }
 
     private fun read(data: String): Map<String, Any> = serializer.readDataFromString(data).data()
@@ -318,10 +321,24 @@ class EventLogCheckpointSaver<S : AgentState>(
         if (run(runId).checkpoints.isNotEmpty()) {
             append(runId, NewEvent(Kind.CHECKPOINTS_RELEASED, payload = message))
         }
-        // The run is finished, so there is nothing left to own.
-        runs.remove(runId)
+        if (isSubgraphOfHeldRun(runId)) {
+            // Kept, at this position: read afresh, a parent that has been replaced
+            // could write after the new owner.
+            run(runId).apply {
+                this.checkpoints.clear()
+                results.clear()
+            }
+        } else {
+            // The run is finished, so there is nothing left to own.
+            forget(runId)
+        }
         val released = load(runId).released
         return BaseCheckpointSaver.Tag(runId, released.size, released.lastOrNull().orEmpty())
+    }
+
+    private fun isSubgraphOfHeldRun(runId: String) = subgraphs.keys.any { nodeId ->
+        val suffix = subgraphRunId("", nodeId)
+        runId.endsWith(suffix) && runId.removeSuffix(suffix) in runs
     }
 
     override fun releaseCheckpointsOnError(

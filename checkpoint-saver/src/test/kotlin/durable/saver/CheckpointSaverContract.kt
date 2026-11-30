@@ -127,6 +127,38 @@ abstract class CheckpointSaverContract {
     }
 
     @Test
+    fun `waking a run does not let a replaced owner write again`() {
+        val old = saver()
+        old.put(config("r"), checkpoint("a"))
+        saver().put(config("r"), checkpoint("b"))
+
+        old.recordWake("r", store.nextSeq("r"), emptyMap())
+        val log = store.read("r")
+
+        assertFailsWith<ConcurrencyException> { old.put(config("r"), checkpoint("c")) }
+        assertEquals(log, store.read("r"))
+    }
+
+    @Test
+    fun `a replaced owner does not release a subgraph the new owner is running`() {
+        val subgraphs = mapOf("sub" to SubgraphStart("first"))
+        val child = "r_subgraph_sub"
+        val old = saver(store, subgraphs)
+        old.put(config("r"), checkpoint("a"))
+        old.claim("r", 1, "old")
+        // The old owner's subgraph finishes, and then it stalls.
+        old.put(config(child), checkpoint("first"))
+        old.release(config(child))
+        val new = saver(store, subgraphs)
+        new.claim("r", 2, "new")
+        new.put(config(child), checkpoint("first"))
+        val log = store.read(child)
+
+        assertFailsWith<ConcurrencyException> { old.put(config("r"), checkpoint("sub")) }
+        assertEquals(log, store.read(child), "the old owner wrote nothing")
+    }
+
+    @Test
     fun `runs do not affect each other`() {
         val saver = saver()
         saver.put(config("one"), checkpoint("a"))
