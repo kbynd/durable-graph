@@ -89,8 +89,9 @@ enum class SignalResult {
  * node it is running still runs to its end, though: both may run it, so send side
  * effects its idempotency key.
  *
- * **Failures.** A node that throws is retried as [retry] says, and otherwise
- * leaves the run failed until [wake] retries it. Retries are counted in the log
+ * **Failures.** A node that throws is retried as [retry] says, or as [nodeRetry]
+ * says for that node, which replaces [retry] there. Otherwise it leaves the run
+ * failed until [wake] retries it. Retries are counted in the log
  * and the delay is kept by the queue, so neither is lost with a runner. A
  * database or concurrency error leaves the run to be claimed again, up to
  * [maxAttempts] claims.
@@ -126,6 +127,14 @@ class Runner<S : AgentState>(
     /** How long a run this graph cannot go on with is kept from being claimed again. */
     private val handBackDelay: Duration = lease,
     private val retry: RetryPolicy = RetryPolicy.NONE,
+    /**
+     * Policies for single nodes, by the id of the node the run was about to run:
+     * for a parallel group or a compiled subgraph, that is the group or subgraph.
+     * A node named here is retried by its policy and never by [retry], so
+     * [RetryPolicy.NONE] means it is never retried. Every key must be a node of
+     * the graph, so that a misspelt name cannot leave a node on the default.
+     */
+    private val nodeRetry: Map<String, RetryPolicy> = emptyMap(),
     private val timers: TimerPolicy<S>? = null,
     /** What timers are compared with. The queue times delays by its own clock. */
     private val clock: Clock = Clock.systemUTC(),
@@ -149,6 +158,9 @@ class Runner<S : AgentState>(
         require(concurrency > 0 && maxAttempts > 0) { "concurrency and maxAttempts must be positive" }
         require(lease.toMillis() >= 3) { "the lease is too short to heartbeat" }
         require(!handBackDelay.isNegative) { "handBackDelay cannot be negative" }
+        nodeRetry.keys.filterNot { graph.canGoTo(it) }.let { unknown ->
+            require(unknown.isEmpty()) { "nodeRetry names nodes this graph does not have: $unknown" }
+        }
         val beat = lease.toMillis() / 3
         heartbeats.scheduleWithFixedDelay(::heartbeat, beat, beat, TimeUnit.MILLISECONDS)
     }
@@ -407,7 +419,7 @@ class Runner<S : AgentState>(
         val before = saver.failures(runId) ?: return Outcome(RunStatus.FAILED, e)
         val node = saver.get(config(runId)).orElse(null)?.nextNodeId()
         val delay = try {
-            retry.delayAfter(before + 1, node, rootCause(e))?.also { require(!it.isNegative) { "negative retry delay" } }
+            (node?.let(nodeRetry::get) ?: retry).delayAfter(before + 1, node, rootCause(e))?.also { require(!it.isNegative) { "negative retry delay" } }
         } catch (broken: Exception) {
             return Outcome(RunStatus.FAILED, broken)
         }

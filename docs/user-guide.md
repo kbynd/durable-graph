@@ -344,6 +344,29 @@ val runner = Runner(
 - This differs from LangGraph4j's own retry policy, which retries at once in the same process and loses its place if the process stops. The two can be combined.
 - A retried node runs again with the same [idempotency key](#side-effects-the-idempotency-key).
 
+**Different policies for different nodes.** Name them in `nodeRetry`. A node named there is retried by its own policy and **never by the global one**:
+
+```kotlin
+val runner = Runner(
+    app, saver, store, queue,
+    retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10)),
+    nodeRetry = mapOf(
+        "call-model" to RetryPolicy.exponential(maxAttempts = 8, first = Duration.ofSeconds(2)),
+        "charge-card" to RetryPolicy.NONE,   // a failure here is for a person to look at
+    ),
+)
+```
+
+| A node that throws | Is retried by |
+| --- | --- |
+| Is in `nodeRetry` | Its own policy. `RetryPolicy.NONE` means it is not retried |
+| Is not in `nodeRetry` | The global `retry` |
+
+- **The key is the node the run was about to run.** For a parallel group or a compiled subgraph that is the group (`__PARALLEL__(A)`, named after its first node) or the subgraph.
+- **Every key must be a node of the graph.** The runner refuses to start otherwise, so a misspelt name cannot leave a node on the global policy without anyone noticing.
+- **Nothing is marked by default.** A node that does something that must not be repeated needs an entry here: the library cannot tell which nodes those are.
+- The attempt count is the run's, kept in the log as before; each policy applies its own limit to it.
+
 An `SQLException` or `ConcurrencyException` is not put to the policy: it follows the table above.
 
 ### Changing a graph
