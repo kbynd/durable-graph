@@ -56,8 +56,9 @@ class TimerAndRetryTest {
         retry: RetryPolicy = RetryPolicy.NONE,
         timers: TimerPolicy<AgentState>? = null,
         queue: RunQueue = backend.queue,
+        nodeRetry: Map<String, RetryPolicy> = emptyMap(),
         graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState> = { chain(it, onCall) },
-    ) = worker(backend.store, queue, events, retry = retry, timers = timers, clock = clock, graph = graph)
+    ) = worker(backend.store, queue, events, retry = retry, nodeRetry = nodeRetry, timers = timers, clock = clock, graph = graph)
         .also { workers.add(it) }
 
     private fun pausing(timers: TimerPolicy<AgentState>, queue: RunQueue = backend.queue) =
@@ -146,6 +147,70 @@ class TimerAndRetryTest {
         }
         assertEquals(RunStatus.FAILED, backend.queue.status("r"))
         assertEquals(3, calls.count { it.node == "B" })
+    }
+
+    @Test
+    fun `a node's own policy replaces the global one for that node only`() {
+        fail("B", 1)
+        fail("C", 1)
+        val w = runner(backoff(5), nodeRetry = mapOf("B" to RetryPolicy.exponential(3, SECOND)))
+        w.runner.submit("r")
+        w.step()
+        // B's own delay, one second, and not the global ten.
+        clock.advance(SECOND)
+        assertEquals(1, w.step())
+        assertEquals(RunStatus.RUNNABLE, w.status(), "now C failed")
+        clock.advance(SECOND)
+        assertEquals(0, w.step(), "C waits the global ten seconds")
+        clock.advance(Duration.ofSeconds(9))
+        w.step()
+        assertEquals(RunStatus.DONE, w.status())
+        assertEquals(listOf("A", "B", "B", "C", "C"), called())
+        assertEquals(listOf(1L, 10L), events.retrying.map { it.second.seconds })
+    }
+
+    @Test
+    fun `a node that is never retried fails its run at once, whatever the global policy`() {
+        fail("B", 1)
+        val w = runner(backoff(5), nodeRetry = mapOf("B" to RetryPolicy.NONE))
+        w.runner.submit("r")
+        w.step()
+        assertEquals(RunStatus.FAILED, w.status())
+        assertEquals(listOf("A", "B"), called())
+        assertEquals(0, count(Kind.RUN_FAILED))
+        assertTrue(events.retrying.isEmpty())
+    }
+
+    @Test
+    fun `a node's attempt limit is its own`() {
+        fail("B", 100)
+        val w = runner(backoff(5), nodeRetry = mapOf("B" to RetryPolicy.exponential(2, SECOND)))
+        w.runner.submit("r")
+        repeat(2) {
+            assertEquals(1, w.step())
+            clock.advance(DAY)
+        }
+        assertEquals(RunStatus.FAILED, w.status())
+        assertEquals(2, calls.count { it.node == "B" })
+    }
+
+    @Test
+    fun `the policy of a parallel group is named by the group`() {
+        fail("B", 1)
+        val group = "__PARALLEL__(A)"
+        val w = runner(backoff(5), nodeRetry = mapOf(group to RetryPolicy.exponential(2, SECOND))) { diamond(it, onCall) }
+        w.runner.submit("r")
+        w.step()
+        assertEquals(listOf(1L), events.retrying.map { it.second.seconds })
+    }
+
+    @Test
+    fun `a node the graph does not have is refused, so a misspelt name cannot leave a node unprotected`() {
+        val error = assertFailsWith<IllegalArgumentException> {
+            runner(nodeRetry = mapOf("charge" to RetryPolicy.NONE, "B" to RetryPolicy.NONE))
+        }
+        assertContains(error.message!!, "charge")
+        assertFalse("B" in error.message!!.substringAfter(":"))
     }
 
     @Test
