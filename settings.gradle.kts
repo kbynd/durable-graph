@@ -13,3 +13,5 @@ include("model-tests")
 // Phase 1 spikes: throwaway-grade code that answers a design question.
 include("spikes:langgraph4j")
 include("spikes:adk")
+// Compares LangGraph4j's own Postgres savers with ours under the chaos scenarios.
+include("spikes:postgres-saver")

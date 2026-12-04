@@ -40,7 +40,7 @@ No linter is configured.
 - Deletion (core): `ConversationRegistry` says whose each log is (`PostgresConversationRegistry`), `ErasableStore` erases, `Cleanup` applies `Retention`.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
 - `runner`: `Runner` leases runs from a `RunQueue` (`InMemoryRunQueue`; `PostgresRunQueue`; contract in `testkit`), claims the log through `saver.claim`, and resumes. The queue is mutable scheduling state; checkpoints stay in the log.
-- `spikes/` are superseded by these modules; their READMEs record how LangGraph4j and ADK behave.
+- `spikes/` are superseded by these modules; their READMEs record how LangGraph4j and ADK behave. `spikes/postgres-saver` compares LangGraph4j's own Postgres savers with ours: its tests print results and assert nothing about theirs.
 
 ### Invariants
 
