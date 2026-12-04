@@ -49,6 +49,18 @@ interface RunnerListener {
      */
     fun handedBack(runId: String, node: String) {}
 
+    /**
+     * Called once when the runner starts: its destructive nodes and what each
+     * does when it is retried or its outcome is unknown. Empty if it has none.
+     */
+    fun effectNodes(effects: Map<String, Effect>) {}
+
+    /**
+     * A run is waiting for a person to say whether [node]'s work, sent with [key],
+     * happened: see [Runner.resolveEffect].
+     */
+    fun effectOutcomeUnknown(runId: String, node: String, key: String) {}
+
     /** Looking for work failed; the runner will look again. */
     fun pollFailed(cause: Throwable) {}
 }
@@ -96,6 +108,11 @@ enum class SignalResult {
  * database or concurrency error leaves the run to be claimed again, up to
  * [maxAttempts] claims.
  *
+ * **Destructive nodes.** A node wrapped with [effect] writes its work to the log
+ * before and after it, and is retried only as its [Effect] says, never by [retry]. If it
+ * is run again and the log cannot say whether it did its work, [Effect.ifOutcomeUnknown]
+ * decides: a run that pauses waits for [resolveEffect].
+ *
  * **Timers.** [timers] can end a pause at a given time, read from [clock]. The
  * timer is recorded in the log, and a time that passes while no runner is
  * running fires once when one is.
@@ -135,6 +152,14 @@ class Runner<S : AgentState>(
      * the graph, so that a misspelt name cannot leave a node on the default.
      */
     private val nodeRetry: Map<String, RetryPolicy> = emptyMap(),
+    /**
+     * The destructive nodes of the graph, by node id: the same [Effect] each was
+     * wrapped with by [effect]. They are listed to [RunnerListener.effectNodes]
+     * when the runner starts, and checked to be nodes of the graph and not also in
+     * [nodeRetry]: a destructive node is retried only as its own declaration says,
+     * never by [retry].
+     */
+    val effects: Map<String, Effect> = emptyMap(),
     private val timers: TimerPolicy<S>? = null,
     /** What timers are compared with. The queue times delays by its own clock. */
     private val clock: Clock = Clock.systemUTC(),
@@ -160,6 +185,12 @@ class Runner<S : AgentState>(
         require(!handBackDelay.isNegative) { "handBackDelay cannot be negative" }
         nodeRetry.keys.filterNot { graph.canGoTo(it) }.let { unknown ->
             require(unknown.isEmpty()) { "nodeRetry names nodes this graph does not have: $unknown" }
+        }
+        effects.keys.filterNot { graph.canGoTo(it) }.let { unknown ->
+            require(unknown.isEmpty()) { "effects names nodes this graph does not have: $unknown" }
+        }
+        effects.keys.intersect(nodeRetry.keys).let { both ->
+            require(both.isEmpty()) { "a destructive node is retried as its own declaration says, so nodeRetry must not name it: $both" }
         }
         val beat = lease.toMillis() / 3
         heartbeats.scheduleWithFixedDelay(::heartbeat, beat, beat, TimeUnit.MILLISECONDS)
@@ -268,6 +299,32 @@ class Runner<S : AgentState>(
         throw ConcurrencyException("run $runId: its log kept changing while signalling it")
     }
 
+    /**
+     * The destructive work of a run that was started and never recorded as
+     * finished or not. A run waiting on one of these has [Effect.ifOutcomeUnknown]
+     * set to [UnknownOutcome.PAUSE]; it is the run's error text that says so.
+     */
+    fun unresolvedEffects(runId: String) = saver.unresolvedEffects(runId)
+
+    /**
+     * Says what happened to work whose outcome was unknown, once a person has
+     * found out, and lets the run go on. The run must be waiting. False, changing
+     * nothing, if it is not, if [key] is not one of its [unresolvedEffects], or
+     * if someone else got there first.
+     */
+    fun resolveEffect(runId: String, key: String, resolution: EffectResolution): Boolean {
+        val position = store.nextSeq(runId)
+        if (queue.get(runId)?.status != RunStatus.WAITING) return false
+        val done = (resolution as? EffectResolution.Done)?.update
+        try {
+            if (!saver.recordEffectResolution(runId, position, key, done)) return false
+        } catch (e: ConcurrencyException) {
+            return false
+        }
+        queue.wake(runId)
+        return true
+    }
+
     fun status(runId: String): RunInfo? = queue.get(runId)
 
     /** Looks for work every [pollEvery] until [close]. */
@@ -276,6 +333,7 @@ class Runner<S : AgentState>(
         check(!closed) { "the runner is closed" }
         if (started) return
         started = true
+        tell { effectNodes(effects) }
         poller.scheduleWithFixedDelay(
             {
                 try {
@@ -417,14 +475,39 @@ class Runner<S : AgentState>(
     private fun failed(runId: String, e: Exception): Outcome {
         // Not held if the run could not be claimed: then there is nothing to count against.
         val before = saver.failures(runId) ?: return Outcome(RunStatus.FAILED, e)
+        val chain = generateSequence<Throwable>(e) { it.cause }.take(20).toList()
+        val unknown = chain.filterIsInstance<EffectOutcomeUnknown>().firstOrNull()
+        if (unknown != null && unknown.pause) {
+            tell { effectOutcomeUnknown(runId, unknown.node, unknown.key) }
+            return Outcome(RunStatus.WAITING, e)
+        }
         val node = saver.get(config(runId)).orElse(null)?.nextNodeId()
         val delay = try {
-            (node?.let(nodeRetry::get) ?: retry).delayAfter(before + 1, node, rootCause(e))?.also { require(!it.isNegative) { "negative retry delay" } }
+            policyFor(node, chain, unknown != null).delayAfter(before + 1, node, rootCause(e))
+                ?.also { require(!it.isNegative) { "negative retry delay" } }
         } catch (broken: Exception) {
             return Outcome(RunStatus.FAILED, broken)
         }
         if (delay != null || before > 0) saver.recordFailure(runId, delay != null, describe(e))
         return if (delay == null) Outcome(RunStatus.FAILED, e) else Outcome(RunStatus.RUNNABLE, e, delay = delay)
+    }
+
+    /**
+     * A destructive node that failed is retried as its own declaration says, wherever
+     * it ran: the failure names it, so that a parallel group or subgraph around it
+     * cannot hand it the global policy. An unknown outcome is not retried.
+     */
+    private fun policyFor(node: String?, chain: List<Throwable>, outcomeUnknown: Boolean): RetryPolicy {
+        if (outcomeUnknown) return RetryPolicy.NONE
+        val effect = chain.filterIsInstance<EffectFailure>().firstOrNull()?.effect
+        if (effect != null) {
+            return when (val choice = effect.retry) {
+                EffectRetry.Never -> RetryPolicy.NONE
+                is EffectRetry.With -> choice.policy
+                EffectRetry.SameAsGlobal -> retry
+            }
+        }
+        return node?.let(nodeRetry::get) ?: retry
     }
 
     private fun config(runId: String) =

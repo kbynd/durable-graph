@@ -47,6 +47,21 @@ class ClaimedRun(
     val timer: Timer? = null,
 )
 
+/** What a run's log says about a destructive node's work for one idempotency key. */
+sealed interface EffectState {
+    /** Nothing was recorded: the work was never started. */
+    object NotStarted : EffectState
+
+    /** It was started and nothing says how it ended: it may or may not have happened. */
+    object Unknown : EffectState
+
+    /** It happened, and the node returned [update]. */
+    class Done(val update: Map<String, Any>) : EffectState
+}
+
+/** A destructive node's work whose outcome nobody has recorded. */
+data class UnresolvedEffect(val node: String, val key: String)
+
 /**
  * What a run's log says about delivering a signal to it, as read up to
  * [nextSeq]. [delivered] means this signal is already in it. [woken] means a
@@ -99,6 +114,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         val results: MutableMap<String, Lazy<String>>,
         /** Retries since the last checkpoint was saved or released, or the run was given up. */
         var failures: Int,
+        /** Destructive work recorded since the last checkpoint, by idempotency key. */
+        val effects: MutableMap<String, EffectEntry>,
     )
 
     private val runs = HashMap<String, Run>()
@@ -142,7 +159,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             }
             try {
                 val next = store.append(runId, folded.nextSeq, listOf(event))
-                runs[runId] = Run(next, folded.current, folded.results, folded.failures)
+                runs[runId] = Run(next, folded.current, folded.results, folded.failures, folded.effects)
                 return folded
             } catch (e: ConcurrencyException) {
                 // The old owner wrote in between: read again.
@@ -229,7 +246,7 @@ class EventLogCheckpointSaver<S : AgentState>(
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
         val folded = load(runId)
-        Run(folded.nextSeq, folded.current, folded.results, folded.failures)
+        Run(folded.nextSeq, folded.current, folded.results, folded.failures, folded.effects)
     }
 
     /*
@@ -272,6 +289,75 @@ class EventLogCheckpointSaver<S : AgentState>(
         run.failures = if (retrying) run.failures + 1 else 0
     }
 
+
+    /**
+     * What the held run's log says about the destructive work for [key]. Throws
+     * [ConcurrencyException] if this instance no longer holds the run, so that
+     * a replaced worker finds out before it calls anything.
+     */
+    @Synchronized
+    fun effectState(runId: String, key: String): EffectState {
+        val entry = held(runId).effects[key] ?: return EffectState.NotStarted
+        return entry.update?.let { EffectState.Done(read(it.value)) } ?: EffectState.Unknown
+    }
+
+    /**
+     * Records that the held run is about to do the destructive work for [key] at
+     * [node]. Call it before calling out: it is rejected if the run was taken
+     * over, and then nothing may be called.
+     */
+    @Synchronized
+    fun recordEffectStarted(runId: String, key: String, node: String) {
+        held(runId)
+        append(runId, effectEvent(key, node, EFFECT_STARTED, ""))
+        held(runId).effects[key] = EffectEntry(node, null)
+    }
+
+    /** Records that the work for [key] happened and the node returned [update], which must be serialisable. */
+    @Synchronized
+    fun recordEffectDone(runId: String, key: String, node: String, update: Map<String, Any>) {
+        held(runId)
+        val data = serializer.writeDataAsString(update)
+        append(runId, effectEvent(key, node, EFFECT_DONE, data))
+        held(runId).effects[key] = EffectEntry(node, lazyOf(data))
+    }
+
+    /** Records that the work for [key] is known not to have happened, so that it counts as never started. */
+    @Synchronized
+    fun recordEffectNotDone(runId: String, key: String, node: String) {
+        held(runId)
+        append(runId, effectEvent(key, node, EFFECT_NOT_DONE, ""))
+        held(runId).effects.remove(key)
+    }
+
+    /** The destructive work in the run's log that was started and never recorded as happened or not. */
+    fun unresolvedEffects(runId: String): List<UnresolvedEffect> =
+        load(runId).effects.filterValues { it.update == null }.map { (key, entry) -> UnresolvedEffect(entry.node, key) }
+
+    /**
+     * Settles the work for [key], which a person has found out about: [done] is
+     * what the node would have returned if it happened, or null if it did not. It
+     * is recorded with the wake that sends the run on, at [expectedNextSeq] as
+     * [recordWake] does. False if [key] has no unresolved work.
+     */
+    fun recordEffectResolution(runId: String, expectedNextSeq: Long, key: String, done: Map<String, Any>?): Boolean {
+        val folded = load(runId)
+        val entry = folded.effects[key]?.takeIf { it.update == null } ?: return false
+        val latest = checkNotNull(folded.current.firstOrNull()) { "run $runId has no checkpoint to wake" }
+        val resolution = if (done == null) {
+            effectEvent(key, entry.node, EFFECT_NOT_DONE, "")
+        } else {
+            effectEvent(key, entry.node, EFFECT_DONE, serializer.writeDataAsString(done))
+        }
+        store.append(runId, expectedNextSeq, listOf(resolution, wake(latest.id(), emptyMap())))
+        return true
+    }
+
+    private fun effectEvent(key: String, node: String, status: String, data: String): NewEvent {
+        require('\n' !in key) { "idempotency keys must not contain newlines" }
+        return NewEvent(Kind.EFFECT, node = node, payload = "$EFFECT_FORMAT\n$key\n$status\n$data")
+    }
+
     @Synchronized
     private fun append(runId: String, vararg events: NewEvent) {
         val run = run(runId)
@@ -305,6 +391,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             this.checkpoints.clear()
             this.checkpoints.addAll(checkpoints)
             results.clear()
+            effects.clear()
             failures = 0
         }
     }
@@ -322,6 +409,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         run(childRunId).apply {
             checkpoints.clear()
             results.clear()
+            effects.clear()
         }
     }
 
@@ -370,6 +458,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             run(runId).apply {
                 this.checkpoints.clear()
                 results.clear()
+                effects.clear()
             }
         } else {
             // The run is finished, so there is nothing left to own.
@@ -477,7 +566,11 @@ class EventLogCheckpointSaver<S : AgentState>(
         val signals: List<Lazy<String>>,
         /** Whether a wake follows the last claim. */
         val woken: Boolean,
+        val effects: MutableMap<String, EffectEntry>,
     )
+
+    /** [update] is null while the outcome is unknown. */
+    private class EffectEntry(val node: String, val update: Lazy<String>?)
 
     private class SetTimer(val at: Instant, val update: Lazy<String>)
 
@@ -499,6 +592,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         var failures = 0
         val signals = mutableListOf<Lazy<String>>()
         var woken = false
+        val effects = HashMap<String, EffectEntry>()
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
@@ -511,13 +605,26 @@ class EventLogCheckpointSaver<S : AgentState>(
                         current[i] = checkpoint
                     }
                     results.clear()
+                    effects.clear()
                     failures = 0
                 }
                 Kind.CHECKPOINTS_RELEASED -> {
                     released.add(current)
                     current = LinkedList()
                     results.clear()
+                    effects.clear()
                     failures = 0
+                }
+                Kind.EFFECT -> {
+                    val parts = parts(e, headsOnly, count = 4)
+                    check(parts.fields[0] == EFFECT_FORMAT) { "run ${e.runId} #${e.seq}: unknown effect format ${parts.fields[0]}" }
+                    val key = parts.fields[1]
+                    when (parts.fields[2]) {
+                        EFFECT_STARTED -> effects[key] = EffectEntry(e.node.orEmpty(), null)
+                        EFFECT_DONE -> effects[key] = EffectEntry(e.node.orEmpty(), parts.rest)
+                        EFFECT_NOT_DONE -> effects.remove(key)
+                        else -> error("run ${e.runId} #${e.seq}: unknown effect status ${parts.fields[2]}")
+                    }
                 }
                 Kind.NODE_RESULT -> {
                     val parts = parts(e, headsOnly, count = 3)
@@ -557,7 +664,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             }
         }
         val nextSeq = events.lastOrNull()?.let { it.seq + 1 } ?: 0
-        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken)
+        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken, effects)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -625,6 +732,10 @@ class EventLogCheckpointSaver<S : AgentState>(
         const val TIMER_FORMAT = "timer1"
         const val FAILURE_FORMAT = "fail1"
         const val SIGNAL_FORMAT = "sig1"
+        const val EFFECT_FORMAT = "eff1"
+        const val EFFECT_STARTED = "started"
+        const val EFFECT_DONE = "done"
+        const val EFFECT_NOT_DONE = "notdone"
         const val RETRYING = "retry"
         const val GIVEN_UP = "final"
 

@@ -364,10 +364,72 @@ val runner = Runner(
 
 - **The key is the node the run was about to run.** For a parallel group or a compiled subgraph that is the group (`__PARALLEL__(A)`, named after its first node) or the subgraph.
 - **Every key must be a node of the graph.** The runner refuses to start otherwise, so a misspelt name cannot leave a node on the global policy without anyone noticing.
-- **Nothing is marked by default.** A node that does something that must not be repeated needs an entry here: the library cannot tell which nodes those are.
+- **Nothing is marked by default.** The library cannot tell which nodes do something that must not be repeated. Declare those as [destructive nodes](#destructive-nodes), which are never retried by the global policy.
 - The attempt count is the run's, kept in the log as before; each policy applies its own limit to it.
 
 An `SQLException` or `ConcurrencyException` is not put to the policy: it follows the table above.
+
+### Destructive nodes
+
+Some nodes do something that must not be done twice: charge a card, send a message, delete a record. The system that does it should be sent the [idempotency key](#side-effects-the-idempotency-key), but a key only helps if that system honours it. **Declare such a node, and the library records its work in the log, so that it is never repeated by accident.** It is for the calls themselves: do the transaction through a tool or MCP server, and use this to keep the run's record of it.
+
+```kotlin
+val charge = Effect(
+    retry = EffectRetry.Never,                       // required: no default
+    ifOutcomeUnknown = UnknownOutcome.PAUSE,         // required: no default
+)
+
+graph.addNode(
+    "charge",
+    saver.effect("charge", charge, AsyncNodeActionWithConfig.node_async(NodeActionWithConfig { state, config ->
+        val key = config.idempotencyKey().orElseThrow()
+        payments.charge(state.orderId(), key)
+        mapOf("charged" to true)
+    })),
+)
+graph.addTracing()                                   // supplies the key
+
+val runner = Runner(app, saver, store, queue, effects = mapOf("charge" to charge))
+```
+
+**You must choose both, and neither has a default.** A declaration without them does not compile. A destructive node is also **never retried by the global `retry`**, nor by `nodeRetry` (naming one there is refused).
+
+| `retry` | After the node throws |
+| --- | --- |
+| `EffectRetry.Never` | The run fails |
+| `EffectRetry.With(policy)` | It is tried again as `policy` says |
+| `EffectRetry.SameAsGlobal` | As the runner's `retry` says. Choose it only if running the node again is as safe as any other |
+
+**What the log says.** The runner records that the node is starting, **before** the call, and its update after it returns. A worker that was replaced cannot record the start, so it never calls. If the node has to run again before the next checkpoint, for example because a parallel sibling failed, the log is in one of three states:
+
+| The log says | Then |
+| --- | --- |
+| Started and finished | The recorded update is used. The node is not called |
+| Nothing | It never started: it is called |
+| Started, and nothing more | **The outcome is unknown**: it may or may not have happened. `ifOutcomeUnknown` decides |
+
+An outcome is unknown after a crash between the work and its record, or when the node throws an error that does not say whether the work happened, such as a timeout. If the node knows that nothing happened (the call never left, or the system refused it), throw `EffectNotPerformed`: the node then counts as never started and the `retry` choice applies.
+
+| `ifOutcomeUnknown` | Then |
+| --- | --- |
+| `RETRY_WITH_KEY` | The node is called again with the same key. Only if the system called treats a repeated key as one request |
+| `PAUSE` | The run waits (`WAITING`) for a person. `RunnerListener.effectOutcomeUnknown` is called, and `runner.unresolvedEffects(runId)` lists what is open |
+| `FAIL` | The run fails, and is not retried |
+
+**Resolving a pause.** Find out what happened, then say so:
+
+```kotlin
+runner.resolveEffect(runId, key, EffectResolution.Done(mapOf("charged" to true)))  // it happened: go on with this update
+runner.resolveEffect(runId, key, EffectResolution.NotDone)                         // it did not: run the node again
+```
+
+It returns false if the run is not waiting, the key is not open, or someone else answered first. Waking a paused run without answering only pauses it again.
+
+- **The runner lists its destructive nodes** and their choices when it starts, through `RunnerListener.effectNodes`. Pass the same `Effect` to `effects` as to `effect(...)`: it is checked to name nodes of the graph. The retry choice itself travels with the failure, so a destructive node inside a parallel group or subgraph still follows its own declaration.
+- The node's update must be serialisable. If it cannot be recorded, the work is done and its outcome stays unknown.
+- The log cannot know whether a call that was cut short worked. **The key and the system's own deduplication remain the real protection**; this makes sure the run never repeats the work without a choice you made.
+- Sagas (undoing earlier work by compensating nodes) are not included.
+- **Upgrade every runner before deploying a graph that uses this.** It adds an event kind that older versions of the library refuse to read.
 
 ### Changing a graph
 

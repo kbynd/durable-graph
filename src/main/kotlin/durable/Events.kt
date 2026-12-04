@@ -36,6 +36,11 @@ enum class Kind {
     TIMER_SET,
     /** A node threw, and the run is to be retried or given up. */
     RUN_FAILED,
+    /**
+     * A step of a destructive node's work: it is about to call out, it did, or it
+     * is known not to have. Written before the call, so that a crash leaves a trace.
+     */
+    EFFECT,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */
