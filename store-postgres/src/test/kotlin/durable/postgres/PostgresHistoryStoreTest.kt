@@ -21,6 +21,12 @@ class PostgresHistoryStoreContractTest : HistoryStoreContract() {
     override fun newStore(): HistoryStore = PostgresHistoryStore(TestPostgres.dataSource()).apply { migrate() }
 }
 
+class OffloadedPostgresHistoryStoreContractTest : HistoryStoreContract() {
+    override fun newStore(): HistoryStore = durable.BlobOffloadingStore(
+        PostgresHistoryStore(TestPostgres.dataSource()).apply { migrate() }, durable.InMemoryBlobStore(), threshold = 1_000,
+    )
+}
+
 class PostgresHistoryStoreTest {
     private val ds = TestPostgres.dataSource()
     private val store = PostgresHistoryStore(ds)

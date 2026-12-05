@@ -547,6 +547,27 @@ Calls must be quick, and exceptions from them are ignored, so a broken exporter 
 - A claim delay that grows with a backlog that grows means more runners or more workers per runner are needed. A claim delay that grows with an empty backlog means polling is too slow: lower `pollEvery`.
 - `RunQueue.backlog()` is part of the interface: a queue of your own must implement it.
 
+## Large payloads
+
+Every checkpoint is one row of the log, and holds the whole state. A state of megabytes makes every save and every resume that large. **`BlobOffloadingStore`** wraps your store and keeps each payload of a chosen size or more in a blob store, with a short reference in the log:
+
+```kotlin
+val log = PostgresHistoryStore(pool)
+val store = BlobOffloadingStore(log, FileBlobStore(Path.of("/mnt/shared/blobs")), threshold = 64_000)
+// give `store`, not `log`, to the saver, the runner and Cleanup
+```
+
+`threshold` is in characters and has no default: pick it from the sizes of your states and the cost of a blob read. It cannot be below 1,000.
+
+- **Blob stores**: `FileBlobStore` (a directory every process can see, such as a network disk), `InMemoryBlobStore` (tests), or your own: `BlobStore` has four methods, `put`, `get`, `delete` and `list`. An S3 store is not built yet.
+- **A crash between the upload and the append** leaves a blob that nothing refers to, never a reference to nothing. Such blobs cost space only. `store.removeOrphans(runId, olderThan)` removes a run's, and must be given a period longer than any append takes. An append that loses to another writer removes its own blobs.
+- **A read** gives the whole payload back, and checks it against the length and hash written with it. A blob that is gone or changed throws `BlobMissingException` or `BlobCorruptException`.
+- **Resuming** reads the references, and fetches the blobs of only the events it needs. The checkpoint saver's lazy reading still works: a reference holds the first 300 characters of its payload.
+- **Erasing** a conversation erases its blobs too. They are kept under a hash of the run's id, so the blob store's key names do not say whose they are. If the blob store is down, the erasure throws after the log is gone: call it again, and it finishes.
+- **Every process that reads the log must read it through the wrapper**, with a blob store that sees the same blobs. A process that reads the log directly sees references where payloads should be. Upgrade every process before turning it on, and **do not turn it off** while references are in the log.
+- `durable.blobs.offloaded` counts the payloads kept in blob storage, and `durable.blob.bytes` is their sizes.
+- Blob-store backups, and the versions that S3 or a disk keeps, are not reached by erasing. Set their lifetimes where they are kept.
+
 ## Deleting user data
 
 Events are never edited, but a **whole conversation can be erased**. The library provides the means; **your deployment sets the policy**. Nothing is erased unless you ask for it or set a retention period.
@@ -612,6 +633,7 @@ ADK user state is erased after the user's last conversation. Data can outlive it
 ### What erasing does not reach
 
 - **ADK app state** belongs to nobody. Keep personal data out of it, and out of anything shared between people, such as an approval given by someone else.
+- **Backups** of the blob store, and the old versions its provider keeps, if you use `BlobOffloadingStore`.
 - **Backups** and Postgres's own logs and replicas keep copies until they expire. Deleted rows also stay on disk until Postgres vacuums them.
 - **Your logs, the model provider and anything a node sent elsewhere.**
 
