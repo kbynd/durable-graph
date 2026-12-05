@@ -67,6 +67,12 @@ internal object PostgresSchema {
             "CREATE INDEX durable_conversations_quiet ON durable_conversations (subject_kind, last_active_at)",
             "CREATE TABLE durable_erased (mark TEXT PRIMARY KEY, erased_at BIGINT NOT NULL)",
         ),
+        // 6: logs moved to the archive. NULL: not archived. Archiving is held back apart from erasing.
+        listOf(
+            "ALTER TABLE durable_conversations ADD COLUMN archived_at BIGINT",
+            "ALTER TABLE durable_conversations ADD COLUMN archive_held_until BIGINT NOT NULL DEFAULT 0",
+            "CREATE INDEX durable_conversations_to_archive ON durable_conversations (subject_kind, last_active_at) WHERE archived_at IS NULL AND NOT shared",
+        ),
     )
 
     val version = migrations.size

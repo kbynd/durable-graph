@@ -35,6 +35,28 @@ class OffloadedPostgresErasureTest : ErasureContract() {
     )
 }
 
+class PostgresArchivableTest : durable.testkit.ArchivableContract() {
+    override fun newStore() = PostgresHistoryStore(pool()).apply { migrate() }
+}
+
+class ArchivedPostgresHistoryStoreTest : durable.testkit.HistoryStoreContract() {
+    override fun newStore(): durable.HistoryStore =
+        durable.ArchivingStore(PostgresHistoryStore(pool()).apply { migrate() }, durable.InMemoryBlobStore())
+}
+
+class ArchivedPostgresErasureTest : ErasureContract() {
+    override fun newStore(): ErasableStore =
+        durable.ArchivingStore(PostgresHistoryStore(pool()).apply { migrate() }, durable.InMemoryBlobStore())
+}
+
+class PostgresArchiverTest : durable.testkit.ArchiverContract() {
+    override fun newBackend(clock: () -> Long): Backend {
+        val pool = pool()
+        val log = PostgresHistoryStore(pool, clock).apply { migrate() }
+        return Backend(log, PostgresConversationRegistry(pool), PostgresRunQueue(pool)) { durable.ArchivingStore(log, it) }
+    }
+}
+
 class InMemoryConversationRegistryTest : ConversationRegistryContract() {
     override fun newRegistry(): ConversationRegistry = InMemoryConversationRegistry()
 }

@@ -1,7 +1,7 @@
 package durable.postgres
 
 import durable.ConcurrencyException
-import durable.ErasableStore
+import durable.ArchivableStore
 import durable.LogErasedException
 import durable.erasureMark
 import durable.logFamily
@@ -31,7 +31,7 @@ class PostgresHistoryStore(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
-) : ErasableStore, RunCatalog, HeadReading {
+) : ArchivableStore, RunCatalog, HeadReading {
 
     /** Creates or upgrades the tables. Safe to call at every start. */
     fun migrate() {
@@ -108,6 +108,24 @@ class PostgresHistoryStore(
                 ps.executeUpdate()
             }
             true
+        }
+    }
+
+    override fun collapse(logId: String, ifNextSeq: Long, marker: NewEvent): Boolean {
+        requireStorable(logId, listOf(marker))
+        return ds.connection.use { c ->
+            c.transaction {
+                // Exclusive, so that no append can slip in between the delete and the marker.
+                lock(c, logId, shared = false)
+                val actual = writablePosition(c, logId)
+                if (ifNextSeq == 0L || actual != ifNextSeq) return@transaction false
+                c.prepareStatement("DELETE FROM workflow_events WHERE run_id = ?").use { ps ->
+                    ps.setString(1, logId)
+                    ps.executeUpdate()
+                }
+                insert(c, logId, 0, listOf(marker))
+                true
+            }
         }
     }
 

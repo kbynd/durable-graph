@@ -54,6 +54,8 @@ fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts:
             return append(runId, nextSeq(runId), events)
         } catch (e: LogErasedException) {
             throw e
+        } catch (e: LogArchivedException) {
+            throw e
         } catch (e: ConcurrencyException) {
             last = e
             // Random, growing pause so that writers stop colliding.

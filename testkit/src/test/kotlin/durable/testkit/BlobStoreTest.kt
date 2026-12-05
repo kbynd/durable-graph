@@ -46,3 +46,24 @@ class OffloadedErasureTest : ErasureContract() {
     override fun newStore(): ErasableStore =
         durable.BlobOffloadingStore(durable.InMemoryHistoryStore(), InMemoryBlobStore(), threshold = 1_000)
 }
+
+class InMemoryArchivableTest : ArchivableContract() {
+    override fun newStore() = durable.InMemoryHistoryStore()
+}
+
+class ArchivedHistoryStoreTest : HistoryStoreContract() {
+    override fun newStore(): HistoryStore = durable.ArchivingStore(durable.InMemoryHistoryStore(), InMemoryBlobStore())
+}
+
+class ArchivedErasureTest : ErasureContract() {
+    override fun newStore(): ErasableStore = durable.ArchivingStore(durable.InMemoryHistoryStore(), InMemoryBlobStore())
+}
+
+class InMemoryArchiverTest : ArchiverContract() {
+    override fun newBackend(clock: () -> Long): Backend {
+        val log = durable.InMemoryHistoryStore(clock)
+        return Backend(log, durable.InMemoryConversationRegistry(), durable.InMemoryRunQueue(clock)) {
+            durable.ArchivingStore(log, it)
+        }
+    }
+}

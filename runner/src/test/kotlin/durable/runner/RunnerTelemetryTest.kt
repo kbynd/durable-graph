@@ -38,7 +38,7 @@ class RunnerTelemetryTest {
 
     private fun Worker.step(runId: String = "r"): Int {
         val claimed = runner.poll()
-        await("the run to be put down") { runner.status(runId)!!.status != RunStatus.RUNNING }
+        await("the run to be put down") { runner.status(runId)!!.status != RunStatus.RUNNING && !runner.holds(runId) }
         return claimed
     }
 
