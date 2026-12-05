@@ -304,7 +304,7 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 | `lease` | 30 seconds | How long a silent worker keeps a run. Heartbeats are sent every third of it |
 | `pollEvery` | 500 ms | How often to look for work |
 | `maxAttempts` | 5 | Claims without finishing before a run is failed |
-| `listener` | none | Told when a run finishes, is to be retried, is abandoned or is handed back, or polling fails. Set it to log errors |
+| `listener` | none | Told which node threw, when a run finishes, is to be retried, is abandoned or is handed back, and when polling fails. Set it to log errors. The causes it is given are what your node threw; `nodeFailed` also names the node, a parallel branch included, for graphs traced with `addTracing()` |
 | `retry` | none | Whether and when to [retry a node that threw](#retries) |
 | `timers` | none | Which pauses end [by themselves](#timers), and when |
 | `clock` | system UTC | What timers are compared with |
@@ -365,7 +365,7 @@ val runner = Runner(
 | Is in `nodeRetry` | Its own policy. `RetryPolicy.NONE` means it is not retried |
 | Is not in `nodeRetry` | The global `retry` |
 
-- **The key is the node the run was about to run.** For a parallel group or a compiled subgraph that is the group (`__PARALLEL__(A)`, named after its first node) or the subgraph.
+- **Name nodes by their ids.** The branches of a parallel group are retried together, whichever of them failed: naming **one branch gives the whole group that policy**, and the branches cannot name different ones (the runner refuses to start). The group can also be named as it is saved, `__PARALLEL__(A)` after the node it fans out from; that is the only way for a fan-out inside a flattened subgraph. A compiled subgraph is named by its own id.
 - **Every key must be a node of the graph.** The runner refuses to start otherwise, so a misspelt name cannot leave a node on the global policy without anyone noticing.
 - **Nothing is marked by default.** The library cannot tell which nodes do something that must not be repeated. Declare those as [destructive nodes](#destructive-nodes), which are never retried by the global policy.
 - The attempt count is the run's, kept in the log as before; each policy applies its own limit to it.

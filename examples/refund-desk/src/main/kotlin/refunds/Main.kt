@@ -66,8 +66,10 @@ private fun worker(url: String) {
     val listener = object : RunnerListener {
         override fun finished(runId: String, status: RunStatus, cause: Throwable?) =
             println("worker $name: $runId is now $status${cause?.let { " (${it.message})" }.orEmpty()}")
+        override fun nodeFailed(runId: String, node: String, cause: Throwable) =
+            println("worker $name: $runId: $node failed: ${cause.message}")
         override fun retrying(runId: String, delay: Duration, cause: Throwable) =
-            println("worker $name: $runId failed, retrying in ${delay.toMillis()} ms (${cause.message})")
+            println("worker $name: $runId will be retried in ${delay.toMillis()} ms")
         override fun effectOutcomeUnknown(runId: String, node: String, key: String) =
             println("worker $name: $runId: nobody knows whether `$node` happened (key $key). A person must resolve it.")
         override fun pollFailed(cause: Throwable) = println("worker $name: cannot look for work (${cause.message})")

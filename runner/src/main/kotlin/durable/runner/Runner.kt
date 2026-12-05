@@ -20,6 +20,12 @@ import org.bsc.langgraph4j.GraphDefinition.END
 import org.bsc.langgraph4j.GraphInput
 import org.bsc.langgraph4j.RunnableConfig
 import org.bsc.langgraph4j.canGoTo
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.CompletionException
+import org.bsc.langgraph4j.parallelGroups
+import org.bsc.langgraph4j.GraphRunnerException
+import durable.trace.langgraph4j.tracedFailure
+import durable.trace.TracedFailure
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import org.bsc.langgraph4j.state.AgentState
 import java.sql.SQLException
@@ -34,8 +40,15 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 interface RunnerListener {
-    /** A run was left [status]. [cause] is why it failed. */
+    /** A run was left [status]. [cause] is why it failed: what the node threw, if a node did. */
     fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
+
+    /**
+     * [node] threw [cause]. Called before [retrying] or [finished], which say what becomes
+     * of the run. [node] is the node itself, a branch of a parallel group included. Only
+     * for graphs traced with `addTracing()`.
+     */
+    fun nodeFailed(runId: String, node: String, cause: Throwable) {}
 
     /** A node threw [cause], and the run is to be tried again in [delay]. */
     fun retrying(runId: String, delay: Duration, cause: Throwable) {}
@@ -148,11 +161,13 @@ class Runner<S : AgentState>(
     private val handBackDelay: Duration = lease,
     private val retry: RetryPolicy = RetryPolicy.NONE,
     /**
-     * Policies for single nodes, by the id of the node the run was about to run:
-     * for a parallel group or a compiled subgraph, that is the group or subgraph.
-     * A node named here is retried by its policy and never by [retry], so
-     * [RetryPolicy.NONE] means it is never retried. Every key must be a node of
-     * the graph, so that a misspelt name cannot leave a node on the default.
+     * Policies for single nodes, by node id. A node named here is retried by its policy and
+     * never by [retry], so [RetryPolicy.NONE] means it is never retried. The branches of a
+     * parallel group are retried together, whichever of them failed: naming one of them, or
+     * the group itself, gives the whole group that policy, and they may not name different
+     * ones. A compiled subgraph is named by its own id, as are the branches of a fan-out
+     * inside a flattened subgraph by their group's. Every key must be a node of the graph,
+     * so that a misspelt name cannot leave a node on the default.
      */
     private val nodeRetry: Map<String, RetryPolicy> = emptyMap(),
     /**
@@ -171,6 +186,16 @@ class Runner<S : AgentState>(
     /** Where claim delay, resume time, the backlog and the rest of [Metric] are reported. */
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : AutoCloseable {
+
+    /** [nodeRetry] by the id a checkpoint saves, which for a branch of a parallel group is the group's. */
+    private val policies: Map<String, RetryPolicy> = nodeRetry + graph.parallelGroups().mapNotNull { (group, branches) ->
+        val named = (branches + group).filter { it in nodeRetry }
+        if (named.isEmpty()) return@mapNotNull null
+        require(named.map { nodeRetry.getValue(it) }.distinct().size == 1) {
+            "the branches of a parallel group are retried together, so they cannot have different policies: $named"
+        }
+        group to nodeRetry.getValue(named.first())
+    }
 
     private val inFlight = ConcurrentHashMap<String, Lease>()
     private val workers = Executors.newFixedThreadPool(concurrency, daemons("durable-worker"))
@@ -448,7 +473,8 @@ class Runner<S : AgentState>(
                     report { count(Metric.RETRIES) }
                     ended = outcome.status
                     failure = outcome.cause
-                    tell { retrying(runId, outcome.delay, outcome.cause!!) }
+                    tellNodeFailed(runId, outcome.cause!!)
+                    tell { retrying(runId, outcome.delay, thrown(outcome.cause)) }
                 }
                 else -> {
                     report {
@@ -457,7 +483,8 @@ class Runner<S : AgentState>(
                     }
                     ended = outcome.status
                     failure = outcome.cause
-                    tell { finished(runId, outcome.status, outcome.cause) }
+                    outcome.cause?.let { tellNodeFailed(runId, it) }
+                    tell { finished(runId, outcome.status, outcome.cause?.let(::thrown)) }
                 }
             }
         } finally {
@@ -553,7 +580,7 @@ class Runner<S : AgentState>(
                 EffectRetry.SameAsGlobal -> retry
             }
         }
-        return node?.let(nodeRetry::get) ?: retry
+        return node?.let(policies::get) ?: retry
     }
 
     private fun config(runId: String) =
@@ -567,6 +594,25 @@ class Runner<S : AgentState>(
         generateSequence(this) { it.cause }.take(20).any { it is ConcurrencyException || it is SQLException }
 
     private fun rootCause(e: Throwable) = generateSequence(e) { it.cause }.take(20).last()
+
+    /**
+     * What the node threw, without the wrappers that LangGraph4j, the trace and
+     * [effect] put around it. [e] itself if there is nothing else.
+     */
+    private fun thrown(e: Throwable): Throwable {
+        val chain = generateSequence(e) { it.cause }.take(20).toList()
+        val traced = chain.indexOfLast { it is TracedFailure }
+        // Below the trace's wrapper only the node's own exception and what carried it there.
+        return chain.drop(traced + 1).firstOrNull {
+            it !is GraphRunnerException && it !is ExecutionException && it !is CompletionException &&
+                it !is TracedFailure && it !is EffectFailure
+        } ?: e
+    }
+
+    private fun tellNodeFailed(runId: String, e: Throwable) {
+        val failure = e.tracedFailure() ?: return
+        tell { nodeFailed(runId, failure.step.stage, thrown(e)) }
+    }
 
     /** The innermost cause, made fit to store. */
     private fun describe(e: Throwable): String = storable(rootCause(e).toString())

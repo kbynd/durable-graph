@@ -23,6 +23,12 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.bsc.langgraph4j.CompileConfig
+import java.util.concurrent.CompletableFuture
+import org.bsc.langgraph4j.action.AsyncNodeActionWithConfig
+import org.bsc.langgraph4j.GraphDefinition.END
+import org.bsc.langgraph4j.GraphDefinition.START
+import org.bsc.langgraph4j.StateGraph
 
 private val SECOND: Duration = Duration.ofSeconds(1)
 private val DAY: Duration = Duration.ofDays(1)
@@ -202,6 +208,86 @@ class TimerAndRetryTest {
         w.runner.submit("r")
         w.step()
         assertEquals(listOf(1L), events.retrying.map { it.second.seconds })
+    }
+
+    private fun diamondRetrying(nodeRetry: Map<String, RetryPolicy>) =
+        runner(backoff(5), nodeRetry = nodeRetry) { diamond(it, onCall) }
+
+    @Test
+    fun `naming one branch gives its whole group the policy, whichever branch fails`() {
+        for (named in listOf("B", "C")) {
+            calls.clear()
+            events.retrying.clear()
+            fail("B", 1)
+            val w = worker(
+                InMemoryHistoryStore(), InMemoryRunQueue { clock.millis() }, events, retry = backoff(5), clock = clock,
+                nodeRetry = mapOf(named to RetryPolicy.exponential(2, SECOND)),
+            ) { diamond(it, onCall) }.also { workers.add(it) }
+            w.runner.submit("r")
+            w.runner.poll()
+            await("the retry") { events.retrying.isNotEmpty() }
+            assertEquals(listOf(1L), events.retrying.map { it.second.seconds }, "named $named")
+        }
+    }
+
+    @Test
+    fun `a branch that is never to be retried is not retried by the global policy`() {
+        fail("B", 1)
+        val w = diamondRetrying(mapOf("B" to RetryPolicy.NONE))
+        w.runner.submit("r")
+        w.step()
+        assertEquals(RunStatus.FAILED, w.status())
+    }
+
+    @Test
+    fun `branches of one group cannot name different policies`() {
+        val one = RetryPolicy.exponential(2, SECOND)
+        val other = RetryPolicy.exponential(3, SECOND)
+        for (bad in listOf(mapOf("B" to one, "C" to other), mapOf("__PARALLEL__(A)" to one, "C" to RetryPolicy.NONE))) {
+            val error = assertFailsWith<IllegalArgumentException> { diamondRetrying(bad) }
+            assertContains(error.message!!, "retried together")
+        }
+        diamondRetrying(mapOf("B" to one, "C" to one, "__PARALLEL__(A)" to one))
+    }
+
+    @Test
+    fun `listeners are told which node threw, and what it threw`() {
+        fail("C", 1)
+        val w = diamondRetrying(emptyMap())
+        w.runner.submit("r")
+        w.step()
+        val (node, cause) = events.nodeFailures.single()
+        assertEquals("C", node, "the branch, not the group")
+        assertEquals("C failed", cause.message)
+        assertEquals(IllegalStateException::class, cause::class)
+        assertEquals(listOf(cause), events.retryCauses.toList())
+    }
+
+    @Test
+    fun `a run that fails reports what the node threw, with a cause of its own kept`() {
+        val own = IllegalStateException("the service is down", java.io.IOException("reset"))
+        val w = runner { chain(it, { call -> if (call.node == "B") throw own }) }
+        w.runner.submit("r")
+        w.step()
+        assertEquals(RunStatus.FAILED, w.status())
+        assertTrue(events.finished.single().third === own, "the exception itself: ${events.finished.single().third}")
+        assertEquals("B", events.nodeFailures.single().first)
+        assertContains(w.runner.status("r")!!.error!!, "reset", message = "the stored error is the innermost cause, as before")
+    }
+
+    @Test
+    fun `without a trace the listener still gets what the node threw, and no node`() {
+        val own = IllegalStateException("no trace here")
+        val w = runner { saver ->
+            val g = StateGraph<AgentState>(channels, serializer())
+            g.addNode("A", AsyncNodeActionWithConfig<AgentState> { _, _ -> CompletableFuture.failedFuture(own) })
+            g.addEdge(START, "A").addEdge("A", END)
+            g.compile(CompileConfig.builder().checkpointSaver(saver).build())
+        }
+        w.runner.submit("r")
+        w.step()
+        assertTrue(events.finished.single().third === own, "${events.finished.single().third}")
+        assertEquals(0, events.nodeFailures.size)
     }
 
     @Test

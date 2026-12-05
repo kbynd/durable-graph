@@ -71,8 +71,14 @@ class EffectNodeTest {
         val unknown = ConcurrentLinkedQueue<Pair<String, String>>()
         val listed = ConcurrentLinkedQueue<Map<String, Effect>>()
         val abandoned = ConcurrentLinkedQueue<String>()
+        val causes = ConcurrentLinkedQueue<String?>()
+        val nodeFailures = ConcurrentLinkedQueue<Pair<String, String?>>()
         override fun finished(runId: String, status: RunStatus, cause: Throwable?) {
             finished.add(status)
+            causes.add(cause?.message)
+        }
+        override fun nodeFailed(runId: String, node: String, cause: Throwable) {
+            nodeFailures.add(node to cause.message)
         }
         override fun effectOutcomeUnknown(runId: String, node: String, key: String) {
             unknown.add(node to key)
@@ -292,6 +298,16 @@ class EffectNodeTest {
         w.step()
         assertEquals(RunStatus.FAILED, w.status(), "its own limit of two tries, not the global five")
         assertEquals(2, tries.get())
+    }
+
+    @Test
+    fun `a destructive node's failure reaches the listener as what it threw`() {
+        mode = { Mode.TIMEOUT }
+        val w = runner(Effect(EffectRetry.Never, UnknownOutcome.FAIL))
+        w.runner.submit("r")
+        w.step()
+        assertEquals(listOf<String?>("timed out"), events.causes.toList())
+        assertEquals(listOf<Pair<String, String?>>("B" to "timed out"), events.nodeFailures.toList())
     }
 
     @Test
