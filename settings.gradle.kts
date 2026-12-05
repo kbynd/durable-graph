@@ -7,6 +7,8 @@ include("checkpoint-saver")
 include("runner")
 include("adk-session")
 include("graph-context")
+// Reports metrics and spans to OpenTelemetry.
+include("otel")
 // Opt-in tests against a real model: see model-tests/README.md.
 include("model-tests")
 

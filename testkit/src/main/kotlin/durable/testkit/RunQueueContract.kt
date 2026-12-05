@@ -1,5 +1,6 @@
 package durable.testkit
 
+import durable.Backlog
 import durable.RunQueue
 import durable.RunStatus
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -22,6 +23,41 @@ abstract class RunQueueContract {
 
     /** A claim whose lease has already run out. */
     private fun RunQueue.claimAndExpire(owner: String = "w") = claimOne(owner, 1).also { Thread.sleep(30) }
+
+    @Test
+    fun `a claim says how long the run had been due, not how long it was held back on purpose`() {
+        val q = newQueue()
+        q.submit("r")
+        Thread.sleep(120)
+        val first = q.claimOne()
+        assertTrue(first.dueForMillis in 100..3_000, "due for ${first.dueForMillis} ms")
+
+        q.finish(first, RunStatus.RUNNABLE, delayMillis = 1_000)
+        Thread.sleep(1_150)
+        val second = q.claimOne()
+        assertTrue(second.dueForMillis in 50..700, "due for ${second.dueForMillis} ms, of 1150 since it was finished")
+    }
+
+    @Test
+    fun `the backlog counts the runs a claim would give out, and how long the oldest has been due`() {
+        val q = newQueue()
+        assertEquals(Backlog(0, 0), q.backlog())
+        listOf("a", "b", "c").forEach { q.submit(it) }
+        Thread.sleep(60)
+        val waiting = q.backlog()
+        assertEquals(3, waiting.due)
+        assertTrue(waiting.oldestDueForMillis >= 50, "oldest ${waiting.oldestDueForMillis} ms")
+
+        val held = q.claimOne()
+        assertEquals(2, q.backlog().due, "a run with a lease that holds is not waiting")
+        q.finish(held, RunStatus.RUNNABLE, delayMillis = 60_000)
+        assertEquals(2, q.backlog().due, "nor is one held back")
+        q.finish(q.claimOne(), RunStatus.DONE)
+        assertEquals(1, q.backlog().due, "nor a finished one")
+
+        val last = q.claimAndExpire()
+        assertEquals(1, q.backlog().due, "a run whose lease ran out is waiting again: ${last.runId}")
+    }
 
     @Test
     fun `a run is submitted once`() {

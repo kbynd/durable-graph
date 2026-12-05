@@ -20,8 +20,15 @@ data class RunInfo(
     val error: String?,
 )
 
-/** One worker's hold on a run. [epoch] grows with every claim, so a later holder has a higher one. */
-data class Lease(val runId: String, val owner: String, val epoch: Long, val attempt: Int)
+/**
+ * One worker's hold on a run. [epoch] grows with every claim, so a later holder has a higher one.
+ * [dueForMillis] is how long the run was due before it was claimed, by the queue's clock: a delay
+ * the run was held back for on purpose is not part of it.
+ */
+data class Lease(val runId: String, val owner: String, val epoch: Long, val attempt: Int, val dueForMillis: Long = 0)
+
+/** Runs that are due and not claimed, and how long the one waiting longest has been due. */
+data class Backlog(val due: Int, val oldestDueForMillis: Long)
 
 /**
  * Which runs need a worker, and who has them. Unlike the event log this changes
@@ -68,6 +75,13 @@ interface RunQueue {
     fun wake(runId: String): Boolean
 
     fun get(runId: String): RunInfo?
+
+    /**
+     * The runs [claim] would give out now, and how long the longest waiting has been
+     * due. A run whose lease has expired counts. It may be slow on a large queue:
+     * ask now and then, not for every run.
+     */
+    fun backlog(): Backlog
 
     /** The status of each of [runIds] that the queue has. */
     fun statuses(runIds: Collection<String>): Map<String, RunStatus> =
