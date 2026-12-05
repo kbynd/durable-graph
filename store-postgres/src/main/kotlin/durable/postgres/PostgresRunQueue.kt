@@ -1,5 +1,6 @@
 package durable.postgres
 
+import durable.Backlog
 import durable.Kind
 import durable.Lease
 import durable.NewEvent
@@ -39,7 +40,7 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                 c.prepareStatement(
                     """
                     WITH due AS (
-                        SELECT run_id FROM durable_runs
+                        SELECT run_id, due_at FROM durable_runs
                         WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
                             AND run_id <> ALL (?)
                         ORDER BY due_at
@@ -51,7 +52,8 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                         error = NULL, due_at = clock_timestamp() + ? * INTERVAL '1 millisecond'
                     FROM due
                     WHERE r.run_id = due.run_id
-                    RETURNING r.run_id, r.epoch, r.attempts
+                    RETURNING r.run_id, r.epoch, r.attempts,
+                        GREATEST(0, (EXTRACT(EPOCH FROM clock_timestamp() - due.due_at) * 1000)::bigint)
                     """.trimIndent(),
                 ).use { ps ->
                     ps.setArray(1, c.createArrayOf("text", excluding.toTypedArray()))
@@ -60,7 +62,7 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                     ps.setLong(4, leaseMillis)
                     ps.executeQuery().use { rs ->
                         generateSequence {
-                            if (rs.next()) Lease(rs.getString(1), owner, rs.getLong(2), rs.getInt(3)) else null
+                            if (rs.next()) Lease(rs.getString(1), owner, rs.getLong(2), rs.getInt(3), rs.getLong(4)) else null
                         }.toList()
                     }
                 }
@@ -111,6 +113,16 @@ class PostgresRunQueue(private val ds: DataSource) : RunQueue {
             ps.setString(1, runId)
             ps.executeQuery().use { rs -> if (rs.next()) info(rs) else null }
         }
+    }
+
+    override fun backlog(): Backlog = ds.connection.use { c ->
+        c.prepareStatement(
+            """
+            SELECT count(*), COALESCE(MAX((EXTRACT(EPOCH FROM clock_timestamp() - due_at) * 1000)::bigint), 0)
+            FROM durable_runs
+            WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
+            """.trimIndent(),
+        ).use { ps -> ps.executeQuery().use { rs -> rs.next(); Backlog(rs.getInt(1), rs.getLong(2)) } }
     }
 
     override fun statuses(runIds: Collection<String>): Map<String, RunStatus> = ds.connection.use { c ->

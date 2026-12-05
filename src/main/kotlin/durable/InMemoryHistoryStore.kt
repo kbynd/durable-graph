@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** For tests and single-process use. Same contract as any durable store. */
 class InMemoryHistoryStore(
     private val clock: () -> Long = System::currentTimeMillis,
+    private val telemetry: Telemetry = Telemetry.NONE,
 ) : ErasableStore, RunCatalog, HeadReading {
     private val logs = ConcurrentHashMap<String, MutableList<WorkflowEvent>>()
     /** Marks of the logs erased for ever. Guarded, with each family's logs, by its [lock]. */
@@ -47,7 +48,10 @@ class InMemoryHistoryStore(
         logs.entries.filter { (id, log) -> id.startsWith(prefix) && synchronized(log) { log.isNotEmpty() } }
             .map { it.key }.sorted()
 
-    override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
+    override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long =
+        metered(telemetry, events) { write(runId, expectedNextSeq, events) }
+
+    private fun write(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
         requireStorable(runId, events)
         val l = log(runId)
         synchronized(lock(runId)) { synchronized(l) {

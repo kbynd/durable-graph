@@ -23,6 +23,7 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
             .sortedBy { it.dueAt }
             .take(limit)
             .map { entry ->
+                val due = entry.dueAt
                 val info = entry.info
                 entry.info = info.copy(
                     status = RunStatus.RUNNING,
@@ -32,7 +33,7 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
                     error = null,
                 )
                 entry.dueAt = now + leaseMillis
-                Lease(info.runId, owner, entry.info.epoch, entry.info.attempts)
+                Lease(info.runId, owner, entry.info.epoch, entry.info.attempts, maxOf(0, now - due))
             }
     }
 
@@ -77,6 +78,13 @@ class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis
 
     @Synchronized
     override fun get(runId: String): RunInfo? = runs[runId]?.info
+
+    @Synchronized
+    override fun backlog(): Backlog {
+        val now = clock()
+        val due = runs.values.filter { it.info.status in CLAIMABLE && it.dueAt <= now }
+        return Backlog(due.size, due.minOfOrNull { it.dueAt }?.let { now - it } ?: 0)
+    }
 
     @Synchronized
     override fun remove(runId: String): Boolean = runs.remove(runId) != null

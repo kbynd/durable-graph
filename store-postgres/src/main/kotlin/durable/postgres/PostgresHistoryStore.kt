@@ -8,6 +8,8 @@ import durable.logFamily
 import durable.subgraphPrefix
 import durable.HeadReading
 import durable.Kind
+import durable.Telemetry
+import durable.metered
 import durable.NewEvent
 import durable.RunCatalog
 import durable.SCHEMA_VERSION
@@ -28,6 +30,7 @@ import javax.sql.DataSource
 class PostgresHistoryStore(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val telemetry: Telemetry = Telemetry.NONE,
 ) : ErasableStore, RunCatalog, HeadReading {
 
     /** Creates or upgrades the tables. Safe to call at every start. */
@@ -58,7 +61,10 @@ class PostgresHistoryStore(
             ps.executeQuery().use { rs -> rs.next(); rs.getLong(1) }
         }
 
-    override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
+    override fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long =
+        metered(telemetry, events) { write(runId, expectedNextSeq, events) }
+
+    private fun write(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long {
         requireStorable(runId, events)
         try {
             ds.connection.use { c ->

@@ -9,6 +9,7 @@ import durable.InMemoryRunQueue
 import durable.Kind
 import durable.RunQueue
 import durable.RunStatus
+import durable.Telemetry
 import durable.postgres.PostgresHistoryStore
 import durable.postgres.PostgresRunQueue
 import durable.saver.EventLogCheckpointSaver
@@ -123,6 +124,7 @@ fun worker(
     timers: TimerPolicy<AgentState>? = null,
     clock: Clock = Clock.systemUTC(),
     conversations: ConversationRegistry? = null,
+    telemetry: Telemetry = Telemetry.NONE,
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs)
@@ -143,6 +145,7 @@ fun worker(
         timers = timers,
         clock = clock,
         conversations = conversations,
+        telemetry = telemetry,
     )
     return Worker(saver, app, runner)
 }

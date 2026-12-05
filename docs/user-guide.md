@@ -20,6 +20,7 @@ includeBuild("../durable-graph") {
         substitute(module("durable:checkpoint-saver")).using(project(":checkpoint-saver"))
         substitute(module("durable:runner")).using(project(":runner"))
         substitute(module("durable:adk-session")).using(project(":adk-session"))
+        substitute(module("durable:otel")).using(project(":otel"))
     }
 }
 ```
@@ -37,6 +38,8 @@ dependencies {
     implementation("durable:runner")
     // Conversation context.
     implementation("durable:adk-session")
+    // Metrics and spans to OpenTelemetry.
+    implementation("durable:otel")
 }
 ```
 
@@ -511,6 +514,38 @@ val runner = Runner(
 ### Not built yet
 
 Cancelling a run. Finished runs stay in the queue until [erased](#deleting-user-data).
+
+## Metrics and spans
+
+The library reports what it does through `Telemetry`, an interface whose methods all do nothing unless you override them. Pass one to the stores and the runner:
+
+```kotlin
+val telemetry = OpenTelemetryTelemetry(openTelemetry)       // from the otel module
+val store = PostgresHistoryStore(pool, telemetry = telemetry)
+val runner = Runner(app, saver, store, queue, telemetry = telemetry)
+```
+
+Calls must be quick, and exceptions from them are ignored, so a broken exporter cannot fail a run. For another system than OpenTelemetry, implement `Telemetry`; the names and units are in `Metric`.
+
+| Name | Kind | Means |
+| --- | --- | --- |
+| `durable.appends`, `durable.append.conflicts` | counters, by `kind` | Appends tried, and appends rejected because the log had moved on. The kind is that of the first event: `checkpoint_saved`, `run_claimed`, `run_woken`, `effect`... |
+| `durable.append.time` | ms | How long an append took. `kind=checkpoint_saved` is a save: take its p99 for save latency |
+| `durable.claim.delay` | ms | How long a run was **due** before a worker claimed it. Time held back on purpose, by a retry delay, a timer or a hand-back, is not in it |
+| `durable.resume.time` | ms | Rebuilding a run from its log: from reading its latest checkpoint to having claimed it. The graph's own work is not in it |
+| `durable.backlog`, `durable.backlog.age` | gauges, ms | Runs due and not claimed, and how long the longest waiting has been due |
+| `durable.claims`, `durable.runs.finished` (by `status`) | counters | Runs claimed, and runs a worker was done with |
+| `durable.log.events` | distribution | Events in a run's log when it ended: how the log grows |
+| `durable.retries`, `durable.abandoned`, `durable.handed_back` | counters | Runs put back for a retry; runs a worker stopped on because another had them or the database failed; runs left for a runner whose graph has the node |
+| `durable.effects.unknown` | counter | A [destructive node](#destructive-nodes) whose outcome is unknown is waiting for a person. Worth an alert |
+
+**Spans.** A runner starts a `durable.run` span when it claims a run and ends it when it is done with it, with `run.id`, `epoch`, `attempt` and, at the end, `status`. It is marked failed with the exception if the run failed or is to be retried. Spans of nodes are not made, and the run's span is not made current on the graph's threads.
+
+**Reading them.**
+- Every runner reports the **whole queue's** backlog: take the largest across runners, not the sum. Reading it counts the due runs in the queue's table, so set the exporter's interval to seconds, not milliseconds.
+- A rising conflict rate with a steady load usually means workers are losing their leases (a heartbeat that cannot get through), or something else writes to the logs.
+- A claim delay that grows with a backlog that grows means more runners or more workers per runner are needed. A claim delay that grows with an empty backlog means polling is too slow: lower `pollEvery`.
+- `RunQueue.backlog()` is part of the interface: a queue of your own must implement it.
 
 ## Deleting user data
 

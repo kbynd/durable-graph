@@ -8,7 +8,10 @@ import durable.LogErasedException
 import durable.RunInfo
 import durable.RunQueue
 import durable.RunStatus
+import durable.Metric
+import durable.Span
 import durable.Subject
+import durable.Telemetry
 import durable.saver.ClaimedRun
 import durable.saver.EventLogCheckpointSaver
 import durable.saver.Timer
@@ -165,6 +168,8 @@ class Runner<S : AgentState>(
     private val clock: Clock = Clock.systemUTC(),
     /** Where [submit] records whose each run is, so that it can be erased. */
     private val conversations: ConversationRegistry? = null,
+    /** Where claim delay, resume time, the backlog and the rest of [Metric] are reported. */
+    private val telemetry: Telemetry = Telemetry.NONE,
 ) : AutoCloseable {
 
     private val inFlight = ConcurrentHashMap<String, Lease>()
@@ -334,6 +339,10 @@ class Runner<S : AgentState>(
         if (started) return
         started = true
         tell { effectNodes(effects) }
+        report {
+            gauge(Metric.BACKLOG) { queue.backlog().due.toDouble() }
+            gauge(Metric.BACKLOG_AGE) { queue.backlog().oldestDueForMillis.toDouble() }
+        }
         poller.scheduleWithFixedDelay(
             {
                 try {
@@ -358,6 +367,10 @@ class Runner<S : AgentState>(
         val running = HashSet(inFlight.keys)
         val leases = queue.claim(owner, lease.toMillis(), free, running)
         leases.forEach { claimed ->
+            report {
+                count(Metric.CLAIMS)
+                record(Metric.CLAIM_DELAY, claimed.dueForMillis.toDouble())
+            }
             inFlight[claimed.runId] = claimed
             workers.execute { execute(claimed) }
         }
@@ -385,6 +398,13 @@ class Runner<S : AgentState>(
 
     private fun execute(held: Lease) {
         val runId = held.runId
+        val span = try {
+            telemetry.startSpan(Metric.RUN_SPAN, mapOf("run.id" to runId, "epoch" to held.epoch.toString(), "attempt" to held.attempt.toString()))
+        } catch (e: Exception) {
+            Span.NONE
+        }
+        var ended: RunStatus? = null
+        var failure: Throwable? = null
         try {
             val outcome = try {
                 try {
@@ -395,7 +415,7 @@ class Runner<S : AgentState>(
                 }
             } catch (e: Exception) {
                 // Only a database or concurrency error gets here: the lease is left to run out.
-                tell { abandoned(runId, e) }
+                abandon(runId, e, span)
                 return
             }
             val error = when {
@@ -411,16 +431,36 @@ class Runner<S : AgentState>(
                     queue.handBack(held, handBackDelay.toMillis(), storable("waiting for a runner whose graph has node $missing"))
                 }
             } catch (e: Exception) {
-                tell { abandoned(runId, e) }
+                abandon(runId, e, span)
                 return
             }
             when {
-                !ours -> tell { abandoned(runId, outcome.cause) }
-                missing != null -> tell { handedBack(runId, missing) }
-                outcome.status == RunStatus.RUNNABLE -> tell { retrying(runId, outcome.delay, outcome.cause!!) }
-                else -> tell { finished(runId, outcome.status, outcome.cause) }
+                !ours -> abandon(runId, outcome.cause, span)
+                missing != null -> {
+                    report { count(Metric.HANDED_BACK) }
+                    ended = outcome.status
+                    tell { handedBack(runId, missing) }
+                }
+                outcome.status == RunStatus.RUNNABLE -> {
+                    report { count(Metric.RETRIES) }
+                    ended = outcome.status
+                    failure = outcome.cause
+                    tell { retrying(runId, outcome.delay, outcome.cause!!) }
+                }
+                else -> {
+                    report {
+                        count(Metric.RUNS_FINISHED, mapOf("status" to outcome.status.name.lowercase()))
+                        record(Metric.LOG_EVENTS, store.nextSeq(runId).toDouble())
+                    }
+                    ended = outcome.status
+                    failure = outcome.cause
+                    tell { finished(runId, outcome.status, outcome.cause) }
+                }
             }
         } finally {
+            ended?.let { span.set("status", it.name.lowercase()) }
+            failure?.let { runCatching { span.fail(it) } }
+            runCatching { span.end() }
             // In this order: the run must not be claimed here again until the saver has let go of it.
             saver.forget(runId)
             inFlight.remove(runId)
@@ -429,10 +469,12 @@ class Runner<S : AgentState>(
 
     private fun run(held: Lease): Outcome {
         if (held.attempt > maxAttempts) return Outcome(RunStatus.FAILED)
+        val resumeStart = System.nanoTime()
         // Before claiming, so that a run this graph cannot go on with leaves its log alone.
         cannotContinue(saver.get(config(held.runId)).orElse(null))?.let { return it }
         saver.forget(held.runId)
         val claimed: ClaimedRun = saver.claim(held.runId, held.epoch, owner)
+        report { record(Metric.RESUME_TIME, (System.nanoTime() - resumeStart) / 1e6) }
         val latest = claimed.latest
         // Again: an old owner may have written in between.
         cannotContinue(latest)?.let { return it }
@@ -478,6 +520,7 @@ class Runner<S : AgentState>(
         val chain = generateSequence<Throwable>(e) { it.cause }.take(20).toList()
         val unknown = chain.filterIsInstance<EffectOutcomeUnknown>().firstOrNull()
         if (unknown != null && unknown.pause) {
+            report { count(Metric.EFFECTS_UNKNOWN) }
             tell { effectOutcomeUnknown(runId, unknown.node, unknown.key) }
             return Outcome(RunStatus.WAITING, e)
         }
@@ -527,6 +570,17 @@ class Runner<S : AgentState>(
 
     /** Encoding and decoding replaces unpaired surrogates. */
     private fun storable(text: String) = String(text.take(2000).toByteArray()).replace("\u0000", "")
+
+    /** The run was left for its lease to run out, or taken by another. */
+    private fun abandon(runId: String, cause: Throwable?, span: Span) {
+        report { count(Metric.ABANDONED) }
+        cause?.let { runCatching { span.fail(it) } }
+        tell { abandoned(runId, cause) }
+    }
+
+    private fun report(event: Telemetry.() -> Unit) {
+        runCatching { telemetry.event() }
+    }
 
     private fun tell(event: RunnerListener.() -> Unit) {
         runCatching { listener.event() }
