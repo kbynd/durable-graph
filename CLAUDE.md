@@ -100,3 +100,4 @@ No linter is configured.
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
 - Phase 3 is done, with 3.6 as hand-back rather than refusal. Signals (3.5) are `Runner.signal`; early signals are refused, not stored. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
 - Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.
+- `examples/refund-desk` is a worked example whose tests tell the README's story, with a real worker process killed mid-payment. Keep the README and the tests in step.

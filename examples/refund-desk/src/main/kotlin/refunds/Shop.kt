@@ -1,0 +1,94 @@
+package refunds
+
+import javax.sql.DataSource
+
+/**
+ * The shop around the refund desk: its orders and a payment provider. Neither is
+ * part of the library. They live in the same database only so that every worker
+ * process sees them.
+ */
+class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
+
+    /** What to make go wrong, to see what the library does about it. */
+    data class Knobs(
+        /** How long the payment provider takes to answer, after it has moved the money. */
+        val paymentDelayMillis: Long = System.getenv("PAYMENT_DELAY_MS")?.toLong() ?: 0,
+    )
+
+    data class Order(val id: String, val customer: String, val amount: Int, val item: String, val flakyFraudCheck: Boolean)
+
+    fun migrate() = ds.connection.use { c ->
+        c.createStatement().use { st ->
+            st.execute("CREATE TABLE IF NOT EXISTS shop_orders (id TEXT PRIMARY KEY, customer TEXT NOT NULL, amount INT NOT NULL, item TEXT NOT NULL, flaky BOOLEAN NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS shop_payments (idempotency_key TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount INT NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS shop_fraud_calls (order_id TEXT PRIMARY KEY, calls INT NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS shop_messages (idempotency_key TEXT PRIMARY KEY, customer TEXT NOT NULL, body TEXT NOT NULL)")
+            st.execute(
+                """
+                INSERT INTO shop_orders VALUES
+                    ('A-100', 'ana', 25, 'phone case', FALSE),
+                    ('B-200', 'ben', 900, 'laptop', FALSE),
+                    ('C-300', 'chi', 40, 'headphones', TRUE),
+                    ('D-400', 'dee', 30, 'kettle', FALSE)
+                ON CONFLICT (id) DO NOTHING
+                """.trimIndent(),
+            )
+        }
+    }
+
+    fun order(id: String): Order = ds.connection.use { c ->
+        c.prepareStatement("SELECT * FROM shop_orders WHERE id = ?").use { ps ->
+            ps.setString(1, id)
+            ps.executeQuery().use { rs ->
+                require(rs.next()) { "there is no order $id" }
+                Order(id, rs.getString("customer"), rs.getInt("amount"), rs.getString("item"), rs.getBoolean("flaky"))
+            }
+        }
+    }
+
+    /** A fraud service that, for some orders, fails the first time it is asked. */
+    fun fraudScore(order: Order): Int {
+        val calls = ds.connection.use { c ->
+            c.prepareStatement(
+                "INSERT INTO shop_fraud_calls VALUES (?, 1) ON CONFLICT (order_id) DO UPDATE SET calls = shop_fraud_calls.calls + 1 RETURNING calls",
+            ).use { ps ->
+                ps.setString(1, order.id)
+                ps.executeQuery().use { it.next(); it.getInt(1) }
+            }
+        }
+        if (order.flakyFraudCheck && calls == 1) error("the fraud service timed out")
+        return if (order.amount > 500) 40 else 5
+    }
+
+    /**
+     * Moves money. Like a good provider it treats a repeated [key] as one request.
+     * The delay comes after the money has moved: a worker killed during it leaves
+     * a payment that happened and that no record of the run knows about.
+     */
+    fun refund(order: Order, key: String) {
+        update("INSERT INTO shop_payments VALUES (?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING", key, order.id, order.amount)
+        Thread.sleep(knobs.paymentDelayMillis)
+    }
+
+    fun message(customer: String, key: String, body: String) =
+        update("INSERT INTO shop_messages VALUES (?, ?, ?) ON CONFLICT (idempotency_key) DO NOTHING", key, customer, body)
+
+    fun payments(): List<String> = rows("SELECT order_id || '  ' || amount || '  key ' || idempotency_key FROM shop_payments ORDER BY 1")
+
+    fun messages(): List<String> = rows("SELECT customer || ': ' || body FROM shop_messages ORDER BY 1")
+
+    private fun update(sql: String, vararg values: Any) {
+        ds.connection.use { c ->
+            c.prepareStatement(sql).use { ps ->
+                values.forEachIndexed { i, v -> ps.setObject(i + 1, v) }
+                ps.executeUpdate()
+            }
+        }
+    }
+
+    private fun rows(sql: String): List<String> = ds.connection.use { c ->
+        c.createStatement().use { st ->
+            st.executeQuery(sql).use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() }
+        }
+    }
+}

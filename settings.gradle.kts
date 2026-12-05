@@ -17,3 +17,6 @@ include("spikes:langgraph4j")
 include("spikes:adk")
 // Compares LangGraph4j's own Postgres savers with ours under the chaos scenarios.
 include("spikes:postgres-saver")
+
+// A worked example: a shop's refund desk that uses the library's features in one story.
+include("examples:refund-desk")
