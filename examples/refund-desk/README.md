@@ -3,13 +3,14 @@
 A shop's refund desk, built on durable-graph. It is meant to be read and broken: each feature is here because the story needs it.
 
 ```
-read_order -> check_policy -\
-           -> check_fraud  --> decide -> pay -> notify
-                                 |        ^        ^
-                                 +-> manager_review ----> senior_review (if no manager answers)
+read_order -> load_customer -> check_policy -\
+                            -> check_fraud  --> assess -> decide -> pay -> notify -> remember
+                                                            |        ^        ^
+                                                            +-> manager_review --> senior_review
+                                                                         (if no manager answers)
 ```
 
-The "agent" in `decide` is a rule, and the shop and payment provider are fakes, so it needs no API keys, no Docker and no Postgres of yours.
+`assess` is an ADK agent with a scripted model, `decide` is a rule, and the shop and payment provider are fakes, so it needs no API keys, no Docker and no Postgres of yours.
 
 ## Run it
 
@@ -73,12 +74,53 @@ desk payments          # still one payment
 
 The log recorded that the payment was starting and never that it ended, so the new worker does not pay again on its own: `PAYMENT` in `RefundGraph.kt` says to ask a person.
 
+### 5. A large receipt
+
+```bash
+desk open B-200 receipt   # attaches about 200 KB
+desk storage              # the large payloads are files; no row of the log is large
+```
+
+The receipt is part of the run's state, and **every checkpoint keeps its own copy of the state**: one 200 KB receipt on a case becomes a few megabytes of files. That is what offloading gives you: small database rows, not less data. For attachments of this size or larger, a real desk would store the file once and keep only its name in the state.
+
+### 6. What the shop remembers
+
+After a refund the order is listed in the customer's context, which the agent sees and the rule uses. `ana`'s third refund needs a manager, however small:
+
+```bash
+desk open A-100
+desk open A-101        # after A-100 has finished
+desk remembered ana    # {refunded=[A-100, A-101]}
+desk open A-102        # SLEEPING: waiting for a manager
+```
+
+### 7. Archive and forget
+
+```bash
+desk archive 0         # archive what has been quiet for 0 seconds; without a number, 30 days
+desk storage           # the log shrank, and there are archive files
+desk trace A-100       # still readable
+desk forget ana        # everything the library holds about ana
+```
+
+While `A-102` waits, `ana`'s agent conversations are all kept: a pending run of hers might need them. An archived case can be looked at, and nothing more can be done with it. After `forget`, her cases cannot be opened again. The shop's own tables (`payments`, `messages`) are the shop's to clear.
+
+### 8. Metrics
+
+```bash
+METRICS_SECONDS=15 desk worker
+```
+
+The worker prints the library's metrics and a span for each time it holds a case, through the OpenTelemetry SDK. A real desk would give the SDK an OTLP exporter instead (see `Metrics.kt`).
+
 ## Where to look
 
 | File | What is in it |
 | --- | --- |
-| `Desk.kt` | All the setup: store, queue, saver, runner, retries, timers. Start here |
+| `Desk.kt` | All the setup: the stack of stores, queue, saver, runner, retries, timers, archiving and erasure. Start here |
 | `RefundGraph.kt` | The graph, and how the payment is protected |
+| `Assessor.kt` | The ADK agent and its scripted model |
+| `Metrics.kt` | The OpenTelemetry setup |
 | `Shop.kt` | The fake shop and payment provider, and what can be made to go wrong |
 | `Main.kt` | The commands |
 | `RefundDeskTest.kt` | This story as tests, with a real worker process killed mid-payment |
@@ -87,11 +129,12 @@ The log recorded that the payment was starting and never that it ended, so the n
 
 - **A node can run twice.** `notify` sends the idempotency key with its message; `pay` is also a destructive node.
 - **Name the pause you answer** (`node =` in `signal`), or a late answer can approve something else.
+- **Stack the stores in the right order** (`Desk.kt`): archiving on the database, offloading on top, and everything else reading through the top one.
 - **The two parallel checks are retried together.** Naming either of them in `nodeRetry` sets the policy for both.
 
-## Not yet in the example
+## Not in the example
 
-Large attachments kept in a blob store, archiving and erasing old cases, conversation context with ADK, and metrics.
+A real model, an S3 blob store, a web page, and compaction of long conversations.
 
 ## Settings
 
@@ -102,3 +145,5 @@ Large attachments kept in a blob store, archiving and erasing old cases, convers
 | `LEASE_SECONDS` | 5 | How long before a silent worker's cases are taken over |
 | `MANAGER_SECONDS` | 86400 | How long a manager has |
 | `PAYMENT_DELAY_MS` | 0 | How long the payment provider takes to answer |
+| `REFUNDS_FILES` | `build/refunds-files` | Where receipts and archives go. The first process to connect decides, and the others follow |
+| `METRICS_SECONDS` | off | How often a worker prints its metrics |

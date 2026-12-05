@@ -1,5 +1,8 @@
 package refunds
 
+import durable.adk.LogSessionService
+import durable.context.USER_CONTEXT_KEY
+import durable.context.loadUserContext
 import durable.runner.Effect
 import durable.runner.EffectRetry
 import durable.runner.RetryPolicy
@@ -30,6 +33,12 @@ const val MANAGER_ABOVE = 100
 const val MANAGER = "manager_review"
 const val SENIOR = "senior_review"
 
+/** A customer who has had this many refunds needs a manager for the next, however small. */
+const val FREQUENT = 2
+
+/** The entry of the customer's long-term context that lists what was refunded. */
+const val REFUNDED = "refunded"
+
 /**
  * Paying must not happen twice. It is never retried unless the provider said
  * nothing happened, and if a worker dies while paying, a person finds out what
@@ -42,17 +51,28 @@ val PAYMENT = Effect(
 
 fun AgentState.text(key: String): String? = value<String>(key).orElse(null)
 
+private fun refundedBefore(state: AgentState): List<String> {
+    val context = state.value<Map<String, Any>>(USER_CONTEXT_KEY).orElse(emptyMap())
+    return (context[REFUNDED] as? List<*>).orEmpty().filterIsInstance<String>()
+}
+
 fun serializer() = ObjectStreamStateSerializer { data -> AgentState(data) }
 
 /**
  * ```
- * read_order -> check_policy -\
- *            -> check_fraud  --> decide -> pay -> notify
- *                                  |        ^        ^
- *                                  +-> manager_review ----> senior_review (if no manager answers)
+ * read_order -> load_customer -> check_policy -\
+ *                             -> check_fraud  --> assess -> decide -> pay -> notify -> remember
+ *                                                             |        ^        ^
+ *                                                             +-> manager_review --> senior_review
+ *                                                                          (if no manager answers)
  * ```
  */
-fun refundGraph(shop: Shop, saver: EventLogCheckpointSaver<AgentState>): CompiledGraph<AgentState> {
+fun refundGraph(
+    shop: Shop,
+    saver: EventLogCheckpointSaver<AgentState>,
+    sessions: LogSessionService,
+    assessor: Assessor,
+): CompiledGraph<AgentState> {
     val g = StateGraph<AgentState>(mapOf(TRACE_KEY to traceChannel()), serializer())
 
     fun node(body: (AgentState, RunnableConfig) -> Map<String, Any>) =
@@ -70,6 +90,8 @@ fun refundGraph(shop: Shop, saver: EventLogCheckpointSaver<AgentState>): Compile
         val order = state.order()
         mapOf("customer" to order.customer, "amount" to order.amount, "item" to order.item)
     })
+    // What the shop remembers about this customer, from earlier cases.
+    g.addNode("load_customer", loadUserContext<AgentState>(sessions, APP) { state, _ -> state.text("customer") })
     // The two checks run side by side. `reusing` keeps the result of the one that
     // succeeded, so a failure of the other does not run it again.
     g.addNode("check_policy", saver.reusing(node { state, _ ->
@@ -78,13 +100,25 @@ fun refundGraph(shop: Shop, saver: EventLogCheckpointSaver<AgentState>): Compile
     g.addNode("check_fraud", saver.reusing(node { state, _ ->
         mapOf("fraudScore" to shop.fraudScore(state.order()))
     }))
-    g.addNode("decide", node { state, _ ->
-        // A rule here. A model would sit in this node.
+    // An agent writes a note for whoever looks at the case. `runOnce` inside means a
+    // rerun does not ask the model again.
+    g.addNode("assess", saver.reusing(node { state, config ->
         val order = state.order()
+        val receipt = state.text("receipt")?.let { "a receipt of ${it.length} characters" } ?: "no receipt"
+        val note = assessor.assess(
+            order.customer, Desk.caseOf(order.id), config.idempotencyKey().orElseThrow(),
+            "Order ${order.id}: ${order.amount} for a ${order.item}, with $receipt.",
+        )
+        mapOf("note" to note)
+    }))
+    g.addNode("decide", node { state, _ ->
+        // A rule, not the model: what moves money should be predictable.
+        val order = state.order()
+        val earlier = refundedBefore(state).count { it != order.id }
         val policyOk = state.value<Boolean>("policyOk").orElse(false)
         val verdict = when {
             !policyOk -> "reject"
-            order.amount > MANAGER_ABOVE -> "ask"
+            order.amount > MANAGER_ABOVE || earlier >= FREQUENT -> "ask"
             else -> "approve"
         }
         mapOf("verdict" to verdict)
@@ -108,6 +142,17 @@ fun refundGraph(shop: Shop, saver: EventLogCheckpointSaver<AgentState>): Compile
         mapOf("outcome" to if (paid) "refunded" else "rejected")
     }))
 
+    // Safe to run twice: the order is listed once however often this runs.
+    g.addNode("remember", node { state, _ ->
+        val order = state.order()
+        if (state.value<Boolean>("paid").orElse(false)) {
+            sessions.updateUserState(APP, order.customer) { current ->
+                mapOf(REFUNDED to ArrayList(((current[REFUNDED] as? List<*>).orEmpty() + order.id).distinct()))
+            }
+        }
+        emptyMap()
+    })
+
     fun route(from: String, vararg to: Pair<String, String>) = g.addConditionalEdges(
         from,
         AsyncEdgeAction<AgentState> { state -> CompletableFuture.completedFuture(state.text("verdict")!!) },
@@ -115,12 +160,13 @@ fun refundGraph(shop: Shop, saver: EventLogCheckpointSaver<AgentState>): Compile
     )
 
     g.addEdge(START, "read_order")
-    g.addEdge("read_order", "check_policy").addEdge("read_order", "check_fraud")
-    g.addEdge("check_policy", "decide").addEdge("check_fraud", "decide")
+    g.addEdge("read_order", "load_customer")
+    g.addEdge("load_customer", "check_policy").addEdge("load_customer", "check_fraud")
+    g.addEdge("check_policy", "assess").addEdge("check_fraud", "assess").addEdge("assess", "decide")
     route("decide", "approve" to "pay", "reject" to "notify", "ask" to MANAGER)
     route(MANAGER, "approve" to "pay", "reject" to "notify", "escalate" to SENIOR)
     route(SENIOR, "approve" to "pay", "reject" to "notify")
-    g.addEdge("pay", "notify").addEdge("notify", END)
+    g.addEdge("pay", "notify").addEdge("notify", "remember").addEdge("remember", END)
 
     g.addTracing()
     return g.compile(CompileConfig.builder().checkpointSaver(saver).interruptBefore(MANAGER, SENIOR).build())
