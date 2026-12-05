@@ -67,7 +67,7 @@ class TimerAndRetryTest {
     /** Lets the runner claim what is due now, and waits for it to finish with it. */
     private fun Worker.step(): Int {
         val claimed = runner.poll()
-        await("the run to be put down") { runner.status("r")!!.status != RunStatus.RUNNING }
+        await("the run to be put down") { runner.status("r")!!.status != RunStatus.RUNNING && !runner.holds("r") }
         return claimed
     }
 

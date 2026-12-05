@@ -357,6 +357,9 @@ class Runner<S : AgentState>(
         )
     }
 
+    /** Whether a worker here still has [runId]: a little longer than its queue status says. For tests. */
+    internal fun holds(runId: String) = inFlight.containsKey(runId)
+
     /** Claims as many runs as there are free workers and starts them. Returns how many. */
     @Synchronized
     fun poll(): Int {

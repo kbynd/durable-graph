@@ -568,6 +568,32 @@ val store = BlobOffloadingStore(log, FileBlobStore(Path.of("/mnt/shared/blobs"))
 - `durable.blobs.offloaded` counts the payloads kept in blob storage, and `durable.blob.bytes` is their sizes.
 - Blob-store backups, and the versions that S3 or a disk keeps, are not reached by erasing. Set their lifetimes where they are kept.
 
+## Archiving old conversations
+
+A finished conversation costs database space for ever. **Archiving** moves the log of a conversation that has been quiet for a period you choose out of the database, into a blob store, and leaves one small marker row. The conversation can still be read, more slowly. Like erasing, it **happens only if you ask for it**: nothing is archived unless a period is set.
+
+```kotlin
+val log = PostgresHistoryStore(pool)
+val archive = ArchivingStore(log, FileBlobStore(Path.of("/mnt/shared/archive")))
+// give `archive`, not `log`, to the saver, the runner, Cleanup and anything that reads history
+
+val archiver = Archiver(
+    archive, registry, queue,
+    ArchivePolicy(anonymous = Duration.ofDays(30), known = Duration.ofDays(90)),
+)
+archiver.run()   // from a scheduled job, as for Cleanup.run()
+```
+
+- **What is archived**: conversations in the registry, not shared ones (such as an ADK user's state), whose log has had no event for the period and whose run is over: not runnable, running or sleeping, and not waiting unless `includeWaiting = true`. A log written to meanwhile is kept. The log and its subgraphs' logs go together.
+- **An archived log is read-only for ever.** An append throws `LogArchivedException`, and a run that was archived cannot be resumed. So the period must be longer than any run can be paused for, and a run that people may still wake should not be archived: leave `includeWaiting` off.
+- **Reading** an archived log gives the same events, `nextSeq` and heads as before. The whole log is loaded and kept in a small cache (`cacheSize`), so a conversation that is read often is slow once and quick after. `durable.archive.loads` counts the loads: a high rate means the period is too short.
+- **Crash safety**: the archive is uploaded first and the log swapped for its marker second, in one transaction. A crash between leaves the log as it was and an archive that nothing refers to, which the next attempt replaces. An archive is checked against a hash when it is read.
+- **Erasing** an archived conversation, on request or by retention, erases its archive. Archives are named by hashes. Archive before retention ends, not after: retention counts from the last event, which the archive keeps.
+- **Under blob offload**: put `ArchivingStore` *under* `BlobOffloadingStore`, as in `BlobOffloadingStore(ArchivingStore(log, archiveBlobs), payloadBlobs, threshold)`, so that archives hold references and stay small.
+- **Space comes back after the database vacuums.** Deleting rows leaves the space in the table until `VACUUM`; `VACUUM FULL` gives it back to the disk and locks the table.
+- **Every process that reads the log must go through the wrapper.** One that reads the log directly sees a marker where the events were. Upgrade every process before archiving anything: older versions refuse the new `ARCHIVED` kind.
+- Backups of the blob store, and the versions it keeps, are not reached by erasing.
+
 ## Deleting user data
 
 Events are never edited, but a **whole conversation can be erased**. The library provides the means; **your deployment sets the policy**. Nothing is erased unless you ask for it or set a retention period.
@@ -633,7 +659,7 @@ ADK user state is erased after the user's last conversation. Data can outlive it
 ### What erasing does not reach
 
 - **ADK app state** belongs to nobody. Keep personal data out of it, and out of anything shared between people, such as an approval given by someone else.
-- **Backups** of the blob store, and the old versions its provider keeps, if you use `BlobOffloadingStore`.
+- **Backups** of the blob store, and the old versions its provider keeps, if you use `BlobOffloadingStore` or `ArchivingStore`.
 - **Backups** and Postgres's own logs and replicas keep copies until they expire. Deleted rows also stay on disk until Postgres vacuums them.
 - **Your logs, the model provider and anything a node sent elsewhere.**
 

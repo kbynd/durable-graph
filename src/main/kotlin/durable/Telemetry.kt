@@ -100,6 +100,12 @@ object Metric {
     /** Distribution, bytes: the size of each payload kept in blob storage. */
     const val BLOB_BYTES = "durable.blob.bytes"
 
+    /** Counter: logs moved to the archive. */
+    const val LOGS_ARCHIVED = "durable.logs.archived"
+
+    /** Counter: reads that had to load an archived log. A high rate means archived conversations are in use. */
+    const val ARCHIVE_LOADS = "durable.archive.loads"
+
     /** A span: one worker's hold on one run, from claim to finish. Attributes `run.id`, `epoch`, `attempt`, `status`. */
     const val RUN_SPAN = "durable.run"
 

@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 class InMemoryHistoryStore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
-) : ErasableStore, RunCatalog, HeadReading {
+) : ArchivableStore, RunCatalog, HeadReading {
     private val logs = ConcurrentHashMap<String, MutableList<WorkflowEvent>>()
     /** Marks of the logs erased for ever. Guarded, with each family's logs, by its [lock]. */
     private val erased = ConcurrentHashMap.newKeySet<String>()
@@ -23,6 +23,22 @@ class InMemoryHistoryStore(
             synchronized(l) { l.clear() }
         }
         true
+    }
+
+    override fun collapse(logId: String, ifNextSeq: Long, marker: NewEvent): Boolean {
+        requireStorable(logId, listOf(marker))
+        val l = log(logId)
+        synchronized(lock(logId)) { synchronized(l) {
+            if (isErased(logId)) throw LogErasedException(logId)
+            if (ifNextSeq == 0L || l.size.toLong() != ifNextSeq) return false
+            val now = clock()
+            l.clear()
+            l += WorkflowEvent(
+                logId, 0, marker.kind, marker.node, marker.parents, marker.payload,
+                marker.conversational, SCHEMA_VERSION, now,
+            )
+            return true
+        } }
     }
 
     private fun isErased(logId: String) =

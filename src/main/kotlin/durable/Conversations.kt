@@ -28,6 +28,8 @@ data class Conversation(
     val startedAt: Instant,
     val lastActiveAt: Instant,
     val shared: Boolean = false,
+    /** When its log was moved to the archive, or null. See [Archiver]. */
+    val archivedAt: Instant? = null,
 )
 
 /**
@@ -66,6 +68,25 @@ interface ConversationRegistry {
         holdUntil: Instant,
     ): List<Conversation>
 
+    /**
+     * Like [claimQuiet], for archiving: up to [limit] conversations that are not shared and
+     * not archived, last active no later than the cutoff for their kind, longest quiet first.
+     * Each is held for archiving until [holdUntil], apart from the hold of [claimQuiet].
+     */
+    fun claimToArchive(
+        now: Instant,
+        anonymousCutoff: Instant?,
+        knownCutoff: Instant?,
+        limit: Int,
+        holdUntil: Instant,
+    ): List<Conversation>
+
+    /** Records that the conversation's log was archived at [at]. [claimToArchive] never returns it again. */
+    fun archived(logId: String, at: Instant)
+
+    /** Keeps [claimToArchive] from returning the conversation before [until]. */
+    fun holdArchive(logId: String, until: Instant)
+
     /** Notes that the conversation was in use at [at]. Never moves its last activity back. */
     fun active(logId: String, at: Instant)
 
@@ -83,7 +104,7 @@ fun requireRegistrable(logId: String, subject: Subject) {
 
 /** For tests and single-process use. Same contract as any durable registry. */
 class InMemoryConversationRegistry : ConversationRegistry {
-    private class Entry(var conversation: Conversation, var heldUntil: Instant)
+    private class Entry(var conversation: Conversation, var heldUntil: Instant, var archiveHeldUntil: Instant = Instant.EPOCH)
 
     private val entries = LinkedHashMap<String, Entry>()
 
@@ -129,6 +150,36 @@ class InMemoryConversationRegistry : ConversationRegistry {
         .take(limit)
         .onEach { it.heldUntil = holdUntil.millis() }
         .map { it.conversation }
+
+    @Synchronized
+    override fun claimToArchive(
+        now: Instant,
+        anonymousCutoff: Instant?,
+        knownCutoff: Instant?,
+        limit: Int,
+        holdUntil: Instant,
+    ): List<Conversation> = entries.values
+        .filter { entry ->
+            val c = entry.conversation
+            val cutoff = if (c.subject.kind == SubjectKind.ANONYMOUS) anonymousCutoff else knownCutoff
+            cutoff != null && !c.shared && c.archivedAt == null &&
+                c.lastActiveAt <= cutoff.millis() && entry.archiveHeldUntil <= now.millis()
+        }
+        .sortedBy { it.conversation.lastActiveAt }
+        .take(limit)
+        .onEach { it.archiveHeldUntil = holdUntil.millis() }
+        .map { it.conversation }
+
+    @Synchronized
+    override fun archived(logId: String, at: Instant) {
+        val entry = entries[logId] ?: return
+        entry.conversation = entry.conversation.copy(archivedAt = at.millis())
+    }
+
+    @Synchronized
+    override fun holdArchive(logId: String, until: Instant) {
+        entries[logId]?.archiveHeldUntil = until.millis()
+    }
 
     @Synchronized
     override fun active(logId: String, at: Instant) {

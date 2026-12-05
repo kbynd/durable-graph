@@ -41,6 +41,11 @@ enum class Kind {
      * is known not to have. Written before the call, so that a crash leaves a trace.
      */
     EFFECT,
+    /**
+     * Stands for a whole log that was moved to an archive: the only event left in it, at seq 0.
+     * Nothing may be appended after it. See [ArchivingStore].
+     */
+    ARCHIVED,
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */

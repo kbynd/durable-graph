@@ -93,6 +93,51 @@ class PostgresConversationRegistry(private val ds: DataSource) : ConversationReg
         setLong(5, holdUntil.toEpochMilli())
     }.sortedBy { it.lastActiveAt }
 
+    override fun claimToArchive(
+        now: Instant,
+        anonymousCutoff: Instant?,
+        knownCutoff: Instant?,
+        limit: Int,
+        holdUntil: Instant,
+    ): List<Conversation> = query(
+        """
+        WITH quiet AS (
+            SELECT log_id FROM durable_conversations
+            WHERE archived_at IS NULL AND NOT shared
+                AND ((subject_kind = 'ANONYMOUS' AND last_active_at <= ?)
+                OR (subject_kind = 'KNOWN' AND last_active_at <= ?))
+                AND archive_held_until <= ?
+            ORDER BY last_active_at
+            LIMIT ?
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE durable_conversations c SET archive_held_until = ?
+        FROM quiet
+        WHERE c.log_id = quiet.log_id
+        RETURNING c.*
+        """.trimIndent(),
+    ) {
+        setLong(1, anonymousCutoff?.toEpochMilli() ?: Long.MIN_VALUE)
+        setLong(2, knownCutoff?.toEpochMilli() ?: Long.MIN_VALUE)
+        setLong(3, now.toEpochMilli())
+        setInt(4, limit)
+        setLong(5, holdUntil.toEpochMilli())
+    }.sortedBy { it.lastActiveAt }
+
+    override fun archived(logId: String, at: Instant) {
+        update("UPDATE durable_conversations SET archived_at = ? WHERE log_id = ?") {
+            setLong(1, at.toEpochMilli())
+            setString(2, logId)
+        }
+    }
+
+    override fun holdArchive(logId: String, until: Instant) {
+        update("UPDATE durable_conversations SET archive_held_until = ? WHERE log_id = ?") {
+            setLong(1, until.toEpochMilli())
+            setString(2, logId)
+        }
+    }
+
     override fun active(logId: String, at: Instant) {
         update("UPDATE durable_conversations SET last_active_at = GREATEST(last_active_at, ?) WHERE log_id = ?") {
             setLong(1, at.toEpochMilli())
@@ -117,6 +162,7 @@ class PostgresConversationRegistry(private val ds: DataSource) : ConversationReg
         startedAt = Instant.ofEpochMilli(rs.getLong("started_at")),
         lastActiveAt = Instant.ofEpochMilli(rs.getLong("last_active_at")),
         shared = rs.getBoolean("shared"),
+        archivedAt = rs.getLong("archived_at").takeUnless { rs.wasNull() }?.let(Instant::ofEpochMilli),
     )
 
     private fun query(sql: String, bind: PreparedStatement.() -> Unit): List<Conversation> = ds.connection.use { c ->

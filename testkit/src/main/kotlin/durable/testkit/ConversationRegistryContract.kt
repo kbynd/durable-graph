@@ -135,4 +135,49 @@ abstract class ConversationRegistryContract {
         assertEquals(emptyList(), claim(now = 10, anonymous = 5))
         assertEquals(ann, registry.register("c", ann, at(2)).subject)
     }
+
+    private fun toArchive(now: Long, anonymous: Long? = null, known: Long? = null, limit: Int = 100, hold: Long = now) =
+        registry.claimToArchive(at(now), anonymous?.let(::at), known?.let(::at), limit, at(hold)).map { it.logId }
+
+    @Test
+    fun `conversations to archive are quiet, not shared and not archived, longest quiet first`() {
+        registry.register("old", ann, at(1))
+        registry.register("older", ann, at(0))
+        registry.register("new", ann, at(50))
+        registry.register("shared", ann, at(0), shared = true)
+        registry.register("visit", visitor, at(2))
+
+        assertEquals(emptyList(), toArchive(100))
+        assertEquals(listOf("older", "old"), toArchive(100, known = 10, hold = 200))
+        assertEquals(listOf("visit"), toArchive(100, anonymous = 10, known = 10, hold = 100), "held ones are not taken again")
+        registry.archived("older", at(100))
+        assertEquals(listOf("old", "visit"), toArchive(300, anonymous = 10, known = 10), "an archived one is not offered")
+        assertEquals(null, registry.get("old")?.archivedAt)
+        assertEquals(at(100), registry.get("older")?.archivedAt)
+    }
+
+    @Test
+    fun `an archived conversation is not offered for archiving again, and is still found for erasing`() {
+        registry.register("c", ann, at(0))
+        registry.archived("c", at(5))
+        assertEquals(emptyList(), toArchive(1_000, known = 500))
+        assertEquals(listOf("c"), claim(1_000, known = 500), "the erasing side still sees it")
+    }
+
+    @Test
+    fun `holding for archiving does not hold for erasing, nor the other way`() {
+        registry.register("c", ann, at(0))
+        assertEquals(listOf("c"), toArchive(10, known = 5, hold = 100))
+        assertEquals(listOf("c"), claim(10, known = 5, hold = 100))
+        assertEquals(emptyList(), toArchive(20, known = 5))
+        registry.holdArchive("c", at(0))
+        assertEquals(listOf("c"), toArchive(20, known = 5))
+    }
+
+    @Test
+    fun `activity brings a conversation back out of the archive's reach`() {
+        registry.register("c", ann, at(0))
+        registry.active("c", at(90))
+        assertEquals(emptyList(), toArchive(100, known = 50))
+    }
 }
