@@ -87,7 +87,7 @@ The log recorded that the payment was starting and never that it ended, so the n
 
 - **A node can run twice.** `notify` sends the idempotency key with its message; `pay` is also a destructive node.
 - **Name the pause you answer** (`node =` in `signal`), or a late answer can approve something else.
-- **The two parallel checks are retried as one group**, named after the node they fan out from: `__PARALLEL__(read_order)`.
+- **The two parallel checks are retried together.** Naming either of them in `nodeRetry` sets the policy for both.
 
 ## Not yet in the example
 

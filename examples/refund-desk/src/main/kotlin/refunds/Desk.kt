@@ -62,9 +62,8 @@ class Desk(
         pollEvery = Duration.ofMillis(200),
         listener = listener,
         effects = mapOf("pay" to PAYMENT),
-        // The checks run as one parallel group, which is retried as one, under the
-        // name of the node it fans out from.
-        nodeRetry = mapOf("__PARALLEL__(read_order)" to RetryPolicy.exponential(maxAttempts = 4, first = Duration.ofSeconds(1))),
+        // The two checks run side by side and are retried together: naming one is enough.
+        nodeRetry = mapOf("check_fraud" to RetryPolicy.exponential(maxAttempts = 4, first = Duration.ofSeconds(1))),
         timers = timers,
         conversations = registry,
     )

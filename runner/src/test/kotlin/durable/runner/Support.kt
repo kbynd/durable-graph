@@ -68,8 +68,14 @@ class Events : RunnerListener {
         abandoned.add(runId to cause)
     }
     val retrying = ConcurrentLinkedQueue<Pair<String, Duration>>()
+    val retryCauses = ConcurrentLinkedQueue<Throwable>()
     override fun retrying(runId: String, delay: Duration, cause: Throwable) {
         retrying.add(runId to delay)
+        retryCauses.add(cause)
+    }
+    val nodeFailures = ConcurrentLinkedQueue<Pair<String, Throwable>>()
+    override fun nodeFailed(runId: String, node: String, cause: Throwable) {
+        nodeFailures.add(node to cause)
     }
     val handedBack = ConcurrentLinkedQueue<Pair<String, String>>()
     override fun handedBack(runId: String, node: String) {
