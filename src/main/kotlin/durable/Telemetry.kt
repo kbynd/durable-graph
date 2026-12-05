@@ -94,6 +94,12 @@ object Metric {
     /** Counter: destructive work whose outcome is unknown and waits for a person. Worth an alert. */
     const val EFFECTS_UNKNOWN = "durable.effects.unknown"
 
+    /** Counter: payloads kept in blob storage, not in the log. */
+    const val BLOBS_OFFLOADED = "durable.blobs.offloaded"
+
+    /** Distribution, bytes: the size of each payload kept in blob storage. */
+    const val BLOB_BYTES = "durable.blob.bytes"
+
     /** A span: one worker's hold on one run, from claim to finish. Attributes `run.id`, `epoch`, `attempt`, `status`. */
     const val RUN_SPAN = "durable.run"
 
@@ -103,6 +109,7 @@ object Metric {
         CLAIM_DELAY to "ms",
         RESUME_TIME to "ms",
         BACKLOG_AGE to "ms",
+        BLOB_BYTES to "By",
     )
 }
 

@@ -29,6 +29,12 @@ class PostgresErasureTest : ErasureContract() {
     override fun newStore(): ErasableStore = PostgresHistoryStore(pool()).apply { migrate() }
 }
 
+class OffloadedPostgresErasureTest : ErasureContract() {
+    override fun newStore(): ErasableStore = durable.BlobOffloadingStore(
+        PostgresHistoryStore(pool()).apply { migrate() }, durable.InMemoryBlobStore(), threshold = 1_000,
+    )
+}
+
 class InMemoryConversationRegistryTest : ConversationRegistryContract() {
     override fun newRegistry(): ConversationRegistry = InMemoryConversationRegistry()
 }
