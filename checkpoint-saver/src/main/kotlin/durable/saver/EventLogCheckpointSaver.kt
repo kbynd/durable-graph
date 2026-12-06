@@ -7,6 +7,7 @@ import durable.Kind
 import durable.LogErasedException
 import durable.NewEvent
 import durable.WorkflowEvent
+import durable.trace.TraceStep
 import durable.trace.langgraph4j.idempotencyKey
 import org.bsc.async.AsyncGenerator
 import org.bsc.langgraph4j.GraphDefinition
@@ -104,7 +105,29 @@ class EventLogCheckpointSaver<S : AgentState>(
     private val store: HistoryStore,
     private val serializer: StateSerializer<S>,
     private val subgraphs: Map<String, SubgraphStart> = emptyMap(),
+    /**
+     * How checkpoints are stored. 0, the default, stores the whole state in each. Above 1, a
+     * checkpoint stores only what changed since the one before it, and every [snapshotEvery]th
+     * is whole, so that rebuilding a state replays fewer than that many changes.
+     *
+     * The log then grows with what a run adds, not with the size of its state times its steps:
+     * a list that gains an item a step, or a large value that never changes, is stored once. A
+     * resume decodes up to [snapshotEvery] states, not one. 10 to 25 suits most graphs.
+     *
+     * Only values that are equal are taken to be unchanged, and only for strings, numbers,
+     * booleans, enums, lists and maps of those, and trace steps: any other value is stored
+     * whole whenever it appears. Do not change a value in place after a node returned it.
+     *
+     * Checkpoints written either way are read either way, so this can be switched on or off at
+     * any time, but **older versions of this library cannot read the changes** ("unknown
+     * checkpoint format cp2"): upgrade every process before turning it on.
+     */
+    private val snapshotEvery: Int = 0,
 ) : AbstractCheckpointSaver() {
+    init {
+        require(snapshotEvery >= 0) { "snapshotEvery cannot be negative" }
+    }
+
 
     private class Run(
         var nextSeq: Long,
@@ -116,6 +139,8 @@ class EventLogCheckpointSaver<S : AgentState>(
         var failures: Int,
         /** Destructive work recorded since the last checkpoint, by idempotency key. */
         val effects: MutableMap<String, EffectEntry>,
+        /** How many changes each checkpoint is from the last whole one, by checkpoint id. */
+        val depths: MutableMap<String, Int>,
     )
 
     private val runs = HashMap<String, Run>()
@@ -159,7 +184,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             }
             try {
                 val next = store.append(runId, folded.nextSeq, listOf(event))
-                runs[runId] = Run(next, folded.current, folded.results, folded.failures, folded.effects)
+                runs[runId] = Run(next, folded.current, folded.results, folded.failures, folded.effects, folded.depths)
                 return folded
             } catch (e: ConcurrencyException) {
                 // The old owner wrote in between: read again.
@@ -246,7 +271,7 @@ class EventLogCheckpointSaver<S : AgentState>(
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
         val folded = load(runId)
-        Run(folded.nextSeq, folded.current, folded.results, folded.failures, folded.effects)
+        Run(folded.nextSeq, folded.current, folded.results, folded.failures, folded.effects, folded.depths)
     }
 
     /*
@@ -385,11 +410,16 @@ class EventLogCheckpointSaver<S : AgentState>(
         val stamped = checkpoint.withSavedAtIfUnset(Instant.now())
         // Before the parent's checkpoint: if only this happens, the subgraph runs again.
         releaseFinishedSubgraph(runId, stamped.nodeId())
-        append(runId, NewEvent(Kind.CHECKPOINT_SAVED, node = stamped.nodeId(), payload = encode(stamped, replaces)))
+        val before = run(runId)
+        val base = before.checkpoints.firstOrNull()
+        val (payload, depth) = encode(stamped, replaces, base, base?.let { before.depths[it.id()] } ?: 0)
+        append(runId, NewEvent(Kind.CHECKPOINT_SAVED, node = stamped.nodeId(), payload = payload))
         checkpoints[checkpoints.indexOf(checkpoint)] = stamped
         run(runId).apply {
             this.checkpoints.clear()
             this.checkpoints.addAll(checkpoints)
+            depths[stamped.id()] = depth
+            depths.keys.retainAll(checkpoints.map { it.id() }.toSet())
             results.clear()
             effects.clear()
             failures = 0
@@ -567,6 +597,7 @@ class EventLogCheckpointSaver<S : AgentState>(
         /** Whether a wake follows the last claim. */
         val woken: Boolean,
         val effects: MutableMap<String, EffectEntry>,
+        val depths: MutableMap<String, Int>,
     )
 
     /** [update] is null while the outcome is unknown. */
@@ -593,10 +624,12 @@ class EventLogCheckpointSaver<S : AgentState>(
         val signals = mutableListOf<Lazy<String>>()
         var woken = false
         val effects = HashMap<String, EffectEntry>()
+        val depths = HashMap<String, Int>()
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
-                    val (checkpoint, replaces) = decode(e, headsOnly)
+                    val (checkpoint, replaces, depth) = decode(e, headsOnly, current.firstOrNull())
+                    depths[checkpoint.id()] = depth
                     if (replaces == null) {
                         current.addFirst(checkpoint)
                     } else {
@@ -664,7 +697,7 @@ class EventLogCheckpointSaver<S : AgentState>(
             }
         }
         val nextSeq = events.lastOrNull()?.let { it.seq + 1 } ?: 0
-        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken, effects)
+        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken, effects, depths)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -694,30 +727,105 @@ class EventLogCheckpointSaver<S : AgentState>(
     /** Events never change, so reading one again does not move this instance's position. */
     private fun payload(runId: String, seq: Long): String = store.read(runId, seq, 1).single().payload!!
 
-    // Header lines, then the state exactly as the graph's serializer writes it.
-    private fun encode(c: Checkpoint, replaces: String?): String {
+    /**
+     * Header lines, then the state exactly as the graph's serializer writes it, or, for a
+     * checkpoint stored as a change, the depth and the change. Returns the payload and the
+     * checkpoint's depth: how many changes it is from a whole state.
+     */
+    private fun encode(c: Checkpoint, replaces: String?, base: Checkpoint?, baseDepth: Int): Pair<String, Int> {
         val header = listOf(CHECKPOINT_FORMAT, c.id(), replaces.orEmpty(), c.nodeId(), c.nextNodeId(), c.savedAt().toString())
         require(header.none { '\n' in it }) { "checkpoint ids and node names must not contain newlines" }
-        return (header + serializer.writeDataAsString(c.state())).joinToString("\n")
+        if (snapshotEvery <= 1 || base == null || baseDepth + 1 >= snapshotEvery) {
+            return (header + serializer.writeDataAsString(c.state())).joinToString("\n") to 0
+        }
+        val depth = baseDepth + 1
+        val change = change(base.state(), c.state())
+        // A state that is mostly replaced gains nothing, and would cost a resume more.
+        if (change.getValue(CHANGE_REPLACED).let { (it as Map<*, *>).size * 2 > c.state().size }) {
+            return (header + serializer.writeDataAsString(c.state())).joinToString("\n") to 0
+        }
+        return (listOf(CHANGE_FORMAT) + header.drop(1) + depth.toString() + serializer.writeDataAsString(change)).joinToString("\n") to depth
     }
 
-    private fun decode(e: WorkflowEvent, headsOnly: Boolean): Pair<Checkpoint, String?> {
-        val parts = parts(e, headsOnly, count = 7)
+    /** What turns [before] into [after]: entries replaced, items appended to lists, entries removed. */
+    private fun change(before: Map<String, Any>, after: Map<String, Any>): Map<String, Any> {
+        val replaced = HashMap<String, Any>()
+        val appended = HashMap<String, Any>()
+        for ((key, now) in after) {
+            val was = before[key]
+            when {
+                same(was, now) -> Unit
+                was is List<*> && now is List<*> && now.size > was.size && same(now.subList(0, was.size), was) ->
+                    appended[key] = ArrayList(now.subList(was.size, now.size))
+                else -> replaced[key] = now
+            }
+        }
+        return mapOf(CHANGE_REPLACED to replaced, CHANGE_APPENDED to appended, CHANGE_REMOVED to ArrayList(before.keys - after.keys))
+    }
+
+    /**
+     * Whether two values are certainly the same. A class with an equals that is not known to
+     * compare everything could call a changed value unchanged, and the state would be lost: such
+     * values are never taken to be the same.
+     */
+    private fun same(a: Any?, b: Any?): Boolean = when {
+        a == null || b == null -> false
+        a is String && b is String -> a == b
+        a is Number && b is Number -> a.javaClass == b.javaClass && a == b
+        a is Boolean && b is Boolean -> a == b
+        a is Char && b is Char -> a == b
+        a is Enum<*> && b is Enum<*> -> a === b
+        a is TraceStep && b is TraceStep -> a == b
+        a is List<*> && b is List<*> -> a.size == b.size && a.indices.all { same(a[it], b[it]) }
+        a is Map<*, *> && b is Map<*, *> -> a.size == b.size && a.all { (k, v) -> b.containsKey(k) && same(v, b[k]) }
+        else -> false
+    }
+
+    private fun applied(before: Map<String, Any>, change: Map<String, Any>): Map<String, Any> {
+        @Suppress("UNCHECKED_CAST")
+        val replaced = change.getValue(CHANGE_REPLACED) as Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        val appended = change.getValue(CHANGE_APPENDED) as Map<String, Any>
+        @Suppress("UNCHECKED_CAST")
+        val removed = change.getValue(CHANGE_REMOVED) as List<String>
+        val after = HashMap(before)
+        removed.forEach(after::remove)
+        after.putAll(replaced)
+        for ((key, more) in appended) after[key] = ArrayList(after[key] as List<*>) + (more as List<*>)
+        return after
+    }
+
+    private class Decoded(val checkpoint: Checkpoint, val replaces: String?, val depth: Int) {
+        operator fun component1() = checkpoint
+        operator fun component2() = replaces
+        operator fun component3() = depth
+    }
+
+    private fun decode(e: WorkflowEvent, headsOnly: Boolean, base: Checkpoint?): Decoded {
+        val format = e.payload!!.substringBefore('\n')
+        val isChange = format == CHANGE_FORMAT
+        val parts = parts(e, headsOnly, count = if (isChange) 8 else 7)
         val p = parts.fields
-        check(p[0] == CHECKPOINT_FORMAT) { "run ${e.runId} #${e.seq}: unknown checkpoint format ${p[0]}" }
+        check(p[0] == CHECKPOINT_FORMAT || isChange) { "run ${e.runId} #${e.seq}: unknown checkpoint format ${p[0]}" }
+        val state = if (isChange) {
+            checkNotNull(base) { "run ${e.runId} #${e.seq}: a change to a checkpoint that is not there" }
+            state(e.runId, e.seq, parts.rest) { applied(base.state(), it) }
+        } else {
+            state(e.runId, e.seq, parts.rest) { it }
+        }
         val checkpoint = Checkpoint.builder()
             .id(p[1])
             .nodeId(p[3])
             .nextNodeId(p[4])
             .savedAt(Instant.parse(p[5]))
-            .state(state(e.runId, e.seq, parts.rest))
+            .state(state)
             .build()
-        return checkpoint to p[2].ifEmpty { null }
+        return Decoded(checkpoint, p[2].ifEmpty { null }, if (isChange) p[6].toInt() else 0)
     }
 
-    private fun state(runId: String, seq: Long, data: Lazy<String>) = LazyState {
+    private fun state(runId: String, seq: Long, data: Lazy<String>, build: (Map<String, Any>) -> Map<String, Any>) = LazyState {
         try {
-            serializer.readDataFromString(data.value).data()
+            build(serializer.readDataFromString(data.value).data())
         } catch (e: Exception) {
             throw IllegalStateException("run $runId #$seq: cannot read the saved state", e)
         }
@@ -725,6 +833,10 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     private companion object {
         const val CHECKPOINT_FORMAT = "cp1"
+        const val CHANGE_FORMAT = "cp2"
+        const val CHANGE_REPLACED = "replaced"
+        const val CHANGE_APPENDED = "appended"
+        const val CHANGE_REMOVED = "removed"
         const val RESULT_FORMAT = "res1"
         const val INPUT_FORMAT = "in1"
         const val CLAIM_FORMAT = "claim1"

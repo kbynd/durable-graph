@@ -73,8 +73,15 @@ abstract class LazyHydrationContract {
         assertEquals(0, Counted.decoded.get(), "nothing is decoded until the state is used")
         assertEquals("20", value(latest))
         assertEquals("20", value(latest))
-        assertEquals(1, Counted.decoded.get())
-        assertEquals(listOf(19L), store.wholeReads.map { it.seq })
+        if (snapshotEvery == 0) {
+            assertEquals(1, Counted.decoded.get())
+            assertEquals(listOf(19L), store.wholeReads.map { it.seq })
+        } else {
+            // Back to the last whole state, and no further, however long the run.
+            assertTrue(Counted.decoded.get() in 1..snapshotEvery, "decoded ${Counted.decoded.get()}")
+            assertTrue(store.wholeReads.size in 1..snapshotEvery, "read ${store.wholeReads.map { it.seq }}")
+            assertEquals(19L, store.wholeReads.maxOf { it.seq })
+        }
     }
 
     @Test
@@ -98,8 +105,13 @@ abstract class LazyHydrationContract {
         assertEquals("2", value(resumed.get(older).get()))
         resumed.put(older, checkpoint(99))
 
-        assertEquals(1, Counted.decoded.get())
-        assertEquals(listOf(1L), store.wholeReads.map { it.seq })
+        if (snapshotEvery == 0) {
+            assertEquals(1, Counted.decoded.get())
+            assertEquals(listOf(1L), store.wholeReads.map { it.seq })
+        } else {
+            // The older state's chain, and the newest one's, which the replacement is stored against.
+            assertTrue(Counted.decoded.get() in 1..2 * snapshotEvery, "decoded ${Counted.decoded.get()}")
+        }
         assertEquals(listOf("5", "4", "3", "99", "1"), saver(log).list(config("r")).map(::value))
     }
 

@@ -84,7 +84,7 @@ desk storage
 
 The receipt is **not in the run's state**. Every checkpoint keeps its own copy of the state, so a file there would be stored again at every step. The state holds a reference that names one version, and the agent is told the file's name and size. `Attachments.kt` stands for your document service: the library has no attachment feature.
 
-`desk storage` also shows `large payloads`: the log's larger rows are kept as files. The threshold here is very low, so that a small example has something to show.
+`desk storage` also shows `large payloads`: the log's larger rows are kept as files. The threshold here is very low, so that a small example has something to show. The desk stores checkpoints as changes (`snapshotEvery = 10`), so its rows are small and little is offloaded; `SNAPSHOT_EVERY=0 desk worker` stores them whole, and shows offload at work.
 
 ### 6. What the shop remembers
 
@@ -152,3 +152,4 @@ A real model, an S3 blob store, a web page, and compaction of long conversations
 | `PAYMENT_DELAY_MS` | 0 | How long the payment provider takes to answer |
 | `REFUNDS_FILES` | `build/refunds-files` | Where receipts, payloads and archives go. The first process to connect decides, and the others follow |
 | `METRICS_SECONDS` | off | How often a worker prints its metrics |
+| `SNAPSHOT_EVERY` | 10 | Checkpoints are stored as changes, with a whole one this often; 0 stores each whole |

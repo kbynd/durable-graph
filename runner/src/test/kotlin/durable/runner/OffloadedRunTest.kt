@@ -1,5 +1,6 @@
 package durable.runner
 
+import durable.ArchivingStore
 import durable.BlobOffloadingStore
 import durable.BlobStore
 import durable.HistoryStore
@@ -33,6 +34,9 @@ abstract class OffloadedRunContract {
 
     protected abstract fun newParts(blobs: BlobStore): Parts
 
+    /** Above 1, checkpoints are stored as changes. */
+    protected open val snapshotEvery: Int = 0
+
     private val blobs = InMemoryBlobStore()
     private val big = { name: String -> name + "é".repeat(20_000) }
     private val workers = mutableListOf<Worker>()
@@ -58,7 +62,7 @@ abstract class OffloadedRunContract {
         val (store, log, queue) = newParts(blobs).let { Triple(it.store, it.log, it.queue) }
         val calls = AtomicInteger()
         val failC = AtomicInteger(1)
-        val w = worker(store, queue, retry = RetryPolicy.exponential(3, Duration.ofMillis(10))) { saver -> graph(saver, calls) { failC.getAndDecrement() > 0 } }
+        val w = worker(store, queue, retry = RetryPolicy.exponential(3, Duration.ofMillis(10)), snapshotEvery = snapshotEvery) { saver -> graph(saver, calls) { failC.getAndDecrement() > 0 } }
         workers += w
         w.runner.start()
         w.runner.submit("r")
@@ -86,5 +90,23 @@ class PostgresOffloadedRunTest : OffloadedRunContract() {
         val backend = postgresBackend()
         val log = backend.store as durable.postgres.PostgresHistoryStore
         return Parts(BlobOffloadingStore(log, blobs, threshold = 1_000), log, backend.queue)
+    }
+}
+
+/** The same, with checkpoints stored as changes, under archiving and offload. */
+class InMemoryOffloadedDeltaRunTest : OffloadedRunContract() {
+    override val snapshotEvery = 3
+    override fun newParts(blobs: BlobStore): Parts {
+        val log = InMemoryHistoryStore()
+        return Parts(BlobOffloadingStore(ArchivingStore(log, InMemoryBlobStore()), blobs, threshold = 1_000), log, InMemoryRunQueue())
+    }
+}
+
+class PostgresOffloadedDeltaRunTest : OffloadedRunContract() {
+    override val snapshotEvery = 3
+    override fun newParts(blobs: BlobStore): Parts {
+        val backend = postgresBackend()
+        val log = backend.store as durable.postgres.PostgresHistoryStore
+        return Parts(BlobOffloadingStore(ArchivingStore(log, InMemoryBlobStore()), blobs, threshold = 1_000), log, backend.queue)
     }
 }

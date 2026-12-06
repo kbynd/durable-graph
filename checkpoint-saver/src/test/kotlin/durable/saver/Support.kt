@@ -32,8 +32,11 @@ fun AgentState.passes(): Int = value<Int>(PASSES).orElse(0)
 
 fun config(runId: String): RunnableConfig = RunnableConfig.builder().threadId(runId).build()
 
+/** Set by the `deltaTest` task, which runs the same tests with checkpoints stored as changes. */
+val snapshotEvery: Int = System.getProperty("durable.snapshotEvery")?.toInt() ?: 0
+
 fun saver(store: HistoryStore, subgraphs: Map<String, SubgraphStart> = emptyMap()) =
-    EventLogCheckpointSaver(store, serializer(), subgraphs)
+    EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery)
 
 fun graph() = StateGraph<AgentState>(channels, serializer())
 
