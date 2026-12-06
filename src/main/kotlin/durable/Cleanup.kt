@@ -32,6 +32,20 @@ data class CleanupReport(
 )
 
 /**
+ * Told of each conversation that [Cleanup] erased, so that what the application keeps about
+ * it elsewhere, such as files, tickets or rows of its own, can be deleted too.
+ *
+ * It is called once the logs are gone, so that nothing is deleted for a conversation that is
+ * then kept. The logs cannot be read any more: keep such data under the conversation's
+ * [Conversation.logId], which for a graph run is the run id. If it throws, the conversation
+ * stays recorded and is dealt with again, so it **may be called more than once** for one
+ * conversation and must not mind.
+ */
+fun interface ErasureListener {
+    fun erased(conversation: Conversation)
+}
+
+/**
  * Erases conversations: those past their [Retention] when [run], and all of one
  * subject's on request with [erase]. Run it apart from the runners, as often as
  * the deployment needs, such as daily. Runs may overlap, and one that stops
@@ -49,8 +63,9 @@ data class CleanupReport(
  * Pass the [queue] whenever runs go through one: erasing a run removes it from
  * the queue, and without it paused work looks the same as finished work.
  *
- * What this erases is the logs, the queue's rows and the registry's records.
- * Backups, application logs, and anything nodes sent elsewhere are not reached.
+ * What this erases is the logs, the queue's rows and the registry's records. For what the
+ * application keeps elsewhere, give an [ErasureListener]. Backups, application logs, and
+ * what you do not delete there are not reached.
  */
 class Cleanup(
     private val store: ErasableStore,
@@ -62,6 +77,7 @@ class Cleanup(
     private val hold: Duration = Duration.ofMinutes(10),
     /** How long before looking again at a conversation that was in use or failed. */
     private val recheck: Duration = Duration.ofHours(1),
+    private val listener: ErasureListener = ErasureListener {},
 ) {
     /** Deals with up to [limit] conversations that have been quiet for their retention period. */
     fun run(limit: Int = 1_000): CleanupReport {
@@ -133,12 +149,14 @@ class Cleanup(
     }
 
     /**
-     * The log first, which stops further writes; the record last, so that an
-     * erasure cut short is found again.
+     * The log first, which stops further writes; then the application's own data; the
+     * record last, so that an erasure cut short is found again. The queue's row stays
+     * until the listener has succeeded, so that a retry judges the run by its own status.
      */
     private fun remove(c: Conversation, ifNextSeq: Long?): Boolean {
         // A shared log's id is used again if the subject comes back.
         if (!store.erase(c.logId, forever = !c.shared, ifNextSeq = ifNextSeq)) return false
+        listener.erased(c)
         queue?.remove(c.logId)
         conversations.remove(c.logId)
         return true

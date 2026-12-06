@@ -74,14 +74,17 @@ desk payments          # still one payment
 
 The log recorded that the payment was starting and never that it ended, so the new worker does not pay again on its own: `PAYMENT` in `RefundGraph.kt` says to ask a person.
 
-### 5. A large receipt
+### 5. A receipt
 
 ```bash
-desk open B-200 receipt   # attaches about 200 KB
-desk storage              # the large payloads are files; no row of the log is large
+desk open B-200 receipt   # uploads about 200 KB to the shop's document store
+desk attach B-200         # a newer version; the case still refers to the first
+desk storage
 ```
 
-The receipt is part of the run's state, and **every checkpoint keeps its own copy of the state**: one 200 KB receipt on a case becomes a few megabytes of files. That is what offloading gives you: small database rows, not less data. For attachments of this size or larger, a real desk would store the file once and keep only its name in the state.
+The receipt is **not in the run's state**. Every checkpoint keeps its own copy of the state, so a file there would be stored again at every step. The state holds a reference that names one version, and the agent is told the file's name and size. `Attachments.kt` stands for your document service: the library has no attachment feature.
+
+`desk storage` also shows `large payloads`: the log's larger rows are kept as files. The threshold here is very low, so that a small example has something to show.
 
 ### 6. What the shop remembers
 
@@ -100,10 +103,11 @@ desk open A-102        # SLEEPING: waiting for a manager
 desk archive 0         # archive what has been quiet for 0 seconds; without a number, 30 days
 desk storage           # the log shrank, and there are archive files
 desk trace A-100       # still readable
-desk forget ana        # everything the library holds about ana
+desk forget ana        # everything the desk holds about ana, receipts included
+desk expire 0          # or erase whatever has been quiet, as a retention job would
 ```
 
-While `A-102` waits, `ana`'s agent conversations are all kept: a pending run of hers might need them. An archived case can be looked at, and nothing more can be done with it. After `forget`, her cases cannot be opened again. The shop's own tables (`payments`, `messages`) are the shop's to clear.
+While `A-102` waits, `ana`'s agent conversations are all kept: a pending run of hers might need them. An archived case can be looked at, and nothing more can be done with it. After `forget`, her cases cannot be opened again. `Cleanup` erases what the library holds and tells the desk, which then deletes the receipts (`ErasureListener` in `Desk.kt`). The shop's own tables (`payments`, `messages`) are the shop's to clear.
 
 ### 8. Metrics
 
@@ -119,6 +123,7 @@ The worker prints the library's metrics and a span for each time it holds a case
 | --- | --- |
 | `Desk.kt` | All the setup: the stack of stores, queue, saver, runner, retries, timers, archiving and erasure. Start here |
 | `RefundGraph.kt` | The graph, and how the payment is protected |
+| `Attachments.kt` | A fake document store, with versions |
 | `Assessor.kt` | The ADK agent and its scripted model |
 | `Metrics.kt` | The OpenTelemetry setup |
 | `Shop.kt` | The fake shop and payment provider, and what can be made to go wrong |
@@ -145,5 +150,5 @@ A real model, an S3 blob store, a web page, and compaction of long conversations
 | `LEASE_SECONDS` | 5 | How long before a silent worker's cases are taken over |
 | `MANAGER_SECONDS` | 86400 | How long a manager has |
 | `PAYMENT_DELAY_MS` | 0 | How long the payment provider takes to answer |
-| `REFUNDS_FILES` | `build/refunds-files` | Where receipts and archives go. The first process to connect decides, and the others follow |
+| `REFUNDS_FILES` | `build/refunds-files` | Where receipts, payloads and archives go. The first process to connect decides, and the others follow |
 | `METRICS_SECONDS` | off | How often a worker prints its metrics |

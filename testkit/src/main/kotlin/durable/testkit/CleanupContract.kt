@@ -1,7 +1,9 @@
 package durable.testkit
 
 import durable.Cleanup
+import durable.Conversation
 import durable.ConversationRegistry
+import durable.ErasureListener
 import durable.ErasableStore
 import durable.Kind
 import durable.LogErasedException
@@ -51,8 +53,12 @@ abstract class CleanupContract {
 
     private val thirtyDays = Retention(anonymous = DAY.multipliedBy(30))
 
-    private fun cleanup(retention: Retention = thirtyDays, queue: RunQueue? = b.queue, store: ErasableStore = b.store) =
-        Cleanup(store, b.registry, queue, retention, clock)
+    private fun cleanup(
+        retention: Retention = thirtyDays,
+        queue: RunQueue? = b.queue,
+        store: ErasableStore = b.store,
+        listener: ErasureListener = ErasureListener {},
+    ) = Cleanup(store, b.registry, queue, retention, clock, listener = listener)
 
     private fun write(id: String) = b.store.append(id, b.store.nextSeq(id), listOf(NewEvent(Kind.SIGNAL, payload = "x")))
 
@@ -75,6 +81,82 @@ abstract class CleanupContract {
             }
         }
         assertEquals(status, b.queue.get(id)!!.status)
+    }
+
+    /** A listener that records what it is told, and what was still there when it was. */
+    private inner class Told : ErasureListener {
+        val ids = mutableListOf<String>()
+        var failures = 0
+        override fun erased(conversation: Conversation) {
+            assertEquals(emptyList(), b.store.read(conversation.logId), "the log is gone by now")
+            assertNotNull(b.registry.get(conversation.logId), "the record is not")
+            ids += conversation.logId
+            check(failures-- <= 0) { "the file store is down" }
+        }
+    }
+
+    @Test
+    fun `the listener is told of each conversation erased, by retention or on request, and of no other`() {
+        queued("old", RunStatus.DONE)
+        start("a", ann)
+        queued("busy", RunStatus.RUNNING)
+        later(31)
+        start("recent")
+        val told = Told()
+
+        cleanup(listener = told).run()
+        assertEquals(listOf("old"), told.ids)
+
+        told.ids.clear()
+        assertEquals(1, cleanup(listener = told).erase(ann))
+        assertEquals(listOf("a"), told.ids)
+    }
+
+    @Test
+    fun `a conversation that turns out to be in use is not reported`() {
+        start("v")
+        later(31)
+        val written = object : ErasableStore by b.store {
+            override fun erase(logId: String, forever: Boolean, ifNextSeq: Long?): Boolean {
+                write(logId)
+                return b.store.erase(logId, forever, ifNextSeq)
+            }
+        }
+        val told = Told()
+        assertEquals(0, cleanup(store = written, listener = told).run().erased)
+        assertEquals(emptyList(), told.ids)
+    }
+
+    @Test
+    fun `a listener that fails is told again, until it succeeds, even while the subject has other work`() {
+        queued("done", RunStatus.DONE)
+        later(31)
+        queued("busy", RunStatus.RUNNING)
+        val told = Told().apply { failures = 1 }
+
+        val first = cleanup(listener = told).run()
+        assertEquals(setOf("done"), first.failures.keys)
+        assertEquals(0, first.erased)
+        assertNotNull(b.registry.get("done"), "still recorded, so that it is found again")
+
+        clock.advance(Duration.ofHours(2))
+        assertEquals(1, cleanup(listener = told).run().erased)
+        assertEquals(listOf("done", "done"), told.ids)
+        assertNull(b.registry.get("done"))
+        assertNull(b.queue.get("done"))
+    }
+
+    @Test
+    fun `an erasure on request that the listener fails is finished by asking again`() {
+        start("a", ann)
+        start("b", ann)
+        val told = Told().apply { failures = 1 }
+        assertFailsWith<IllegalStateException> { cleanup(listener = told).erase(ann) }
+        assertEquals(2, b.registry.of(ann).size, "nothing is forgotten about")
+
+        assertEquals(2, cleanup(listener = told).erase(ann))
+        assertEquals(emptyList(), b.registry.of(ann))
+        assertEquals(setOf("a", "b"), told.ids.toSet())
     }
 
     @Test
