@@ -39,6 +39,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
+/** How many steps a worker may take on a run before it must pause or finish, unless [Runner] is told otherwise: LangGraph4j's own limit. */
+const val DEFAULT_STEP_LIMIT = 25
+
 interface RunnerListener {
     /** A run was left [status]. [cause] is why it failed: what the node threw, if a node did. */
     fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
@@ -185,6 +188,13 @@ class Runner<S : AgentState>(
     private val conversations: ConversationRegistry? = null,
     /** Where claim delay, resume time, the backlog and the rest of [Metric] are reported. */
     private val telemetry: Telemetry = Telemetry.NONE,
+    /**
+     * Most steps a worker takes on a run before it must pause or finish. A run that takes more
+     * fails ("Maximum number of iterations"): it guards against a loop that never ends. A pause or
+     * a new claim starts the count again. LangGraph4j's own limit is 25; [configure] may still
+     * override this for a run.
+     */
+    private val stepLimit: Int = DEFAULT_STEP_LIMIT,
 ) : AutoCloseable {
 
     /** [nodeRetry] by the id a checkpoint saves, which for a branch of a parallel group is the group's. */
@@ -211,6 +221,7 @@ class Runner<S : AgentState>(
             "the graph must be compiled with this runner's saver"
         }
         require(concurrency > 0 && maxAttempts > 0) { "concurrency and maxAttempts must be positive" }
+        require(stepLimit > 0) { "stepLimit must be positive" }
         require(lease.toMillis() >= 3) { "the lease is too short to heartbeat" }
         require(!handBackDelay.isNegative) { "handBackDelay cannot be negative" }
         nodeRetry.keys.filterNot { graph.canGoTo(it) }.let { unknown ->
@@ -584,7 +595,7 @@ class Runner<S : AgentState>(
     }
 
     private fun config(runId: String) =
-        RunnableConfig.builder().emitterExecutor(graphThreads).also(configure).threadId(runId).build()
+        RunnableConfig.builder().recursionLimit(stepLimit).emitterExecutor(graphThreads).also(configure).threadId(runId).build()
 
     private fun pausesAt(checkpoint: Checkpoint): Boolean = checkpoint.nextNodeId() != END &&
         (checkpoint.nextNodeId() in graph.compileConfig.interruptsBefore() ||

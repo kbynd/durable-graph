@@ -131,6 +131,7 @@ fun worker(
     clock: Clock = Clock.systemUTC(),
     conversations: ConversationRegistry? = null,
     telemetry: Telemetry = Telemetry.NONE,
+    stepLimit: Int = DEFAULT_STEP_LIMIT,
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs)
@@ -152,6 +153,7 @@ fun worker(
         clock = clock,
         conversations = conversations,
         telemetry = telemetry,
+        stepLimit = stepLimit,
     )
     return Worker(saver, app, runner)
 }
