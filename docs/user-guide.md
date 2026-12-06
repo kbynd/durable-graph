@@ -277,7 +277,30 @@ Each checkpoint stores the whole state, so the log grows with state size times n
 
 **A value that grows costs more than its size.** Measured on Postgres, with the trace on, a list gaining one 1,000 character message per step stored 23 KB in the log after 5 steps, 305 KB after 20, 1.8 MB after 50 and 7.2 MB after 100: the total grows roughly as the square of the steps, and 100 steps of messages that add up to 100 KB cost 72 times that. A large value that never changes is stored again at every step: a 200,000 character value stored 28 MB over 100 steps. In both runs saves took a few milliseconds and a resume 5 to 20 ms, so the cost to plan for is storage, not time. Real text compresses, and Postgres compresses large values, so expect less on disk: the shape stays. The measurement is `CheckpointGrowthTest`, run with `DURABLE_GROWTH=1`.
 
-If runs are long, keep messages and documents outside the state and put only a reference in it, and retire old runs with [archiving](#archiving-old-conversations).
+If runs are long, keep messages and documents outside the state and put only a reference in it, retire old runs with [archiving](#archiving-old-conversations), and store [checkpoints as changes](#smaller-checkpoints).
+
+### Smaller checkpoints
+
+Give the saver a `snapshotEvery` and each checkpoint stores only what changed since the one before it: the entries replaced, the items added to lists, the keys removed. Every `snapshotEvery`th checkpoint is whole, so that a resume decodes at most that many. It is off by default.
+
+```kotlin
+val saver = EventLogCheckpointSaver(store, serializer, snapshotEvery = 10)
+```
+
+Measured on Postgres at 100 steps, with the trace on, against whole checkpoints:
+
+| | Whole (default) | `snapshotEvery = 10` | `snapshotEvery = 25` |
+| --- | --- | --- | --- |
+| A list gaining 1,000 characters a step | 7.2 MB | 0.96 MB | 0.55 MB |
+| A 200,000 character value that never changes | 28 MB | 3.4 MB | 1.7 MB |
+
+Resume took 7 to 11 ms against 19, and a save about 1 ms against 4.6, because less is read and written. Growth is still faster than the number of steps, since the whole checkpoints add up; a larger number makes them rarer and a resume slower. 10 to 25 suits most graphs. Run `CheckpointGrowthTest` (`DURABLE_GROWTH=1`) for your own sizes.
+
+- **Upgrade every process before turning it on.** Older versions of the library cannot read the changes ("unknown checkpoint format cp2"). Turning it off again is safe: checkpoints are read whichever way they were written, in any mix. The library is still a proof of concept, so this format may change before a first release.
+- **Only some values are recognised as unchanged**: strings, numbers, booleans, enums, trace steps, and lists and maps of those. Any other value, such as an object of your own class, is stored whole each time it appears, because its `equals` might call a changed value unchanged and lose it. Prefer these types in state.
+- **Do not change a value in place** after a node has returned it; return a new one, as LangGraph4j expects.
+- **Replaced values gain nothing.** A list is stored as an addition only if the new list begins with the old one. The trace is capped at 500 steps, and a list that has been cut is stored whole at each step; so is a state of which most entries change.
+- A resume decodes up to `snapshotEvery` states, not one. Archiving and blob offload work on top as before.
 
 ## Running with several workers
 

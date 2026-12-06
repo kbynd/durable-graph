@@ -132,7 +132,7 @@ fun worker(
     conversations: ConversationRegistry? = null,
     telemetry: Telemetry = Telemetry.NONE,
     stepLimit: Int = DEFAULT_STEP_LIMIT,
-    snapshotEvery: Int = System.getenv("SNAPSHOT_EVERY")?.toInt() ?: 0,
+    snapshotEvery: Int = System.getProperty("durable.snapshotEvery")?.toInt() ?: 0,
     graph: (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState>,
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery)

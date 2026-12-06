@@ -53,6 +53,8 @@ class Desk(
     private val telemetry: Telemetry = Telemetry.NONE,
     /** Where receipts and archives are kept, if no process has said yet. Every process must see it. */
     filesIfNew: Path = Path.of(System.getenv("REFUNDS_FILES") ?: "build/refunds-files").toAbsolutePath(),
+    /** Checkpoints are stored as changes with a whole one this often; 0 stores every one whole. */
+    snapshotEvery: Int = System.getenv("SNAPSHOT_EVERY")?.toInt() ?: 10,
 ) : AutoCloseable {
     private val pool = HikariDataSource(
         HikariConfig().apply {
@@ -75,7 +77,9 @@ class Desk(
 
     // Everything below reads and writes through `store`, never through `log`.
     private val sessions = LogSessionService(store, registry)
-    private val saver = EventLogCheckpointSaver(store, serializer())
+    // Checkpoints are stored as changes, with a whole one every tenth: the log grows with what a
+    // case adds, not with its size times its steps. Rows are then small, so little is offloaded.
+    private val saver = EventLogCheckpointSaver(store, serializer(), snapshotEvery = snapshotEvery)
     val attachments = Attachments(pool, files.resolve("attachments")).apply { migrate() }
     private val graph = refundGraph(shop, saver, sessions, Assessor(sessions), attachments)
 

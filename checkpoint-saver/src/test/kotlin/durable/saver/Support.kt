@@ -32,8 +32,8 @@ fun AgentState.passes(): Int = value<Int>(PASSES).orElse(0)
 
 fun config(runId: String): RunnableConfig = RunnableConfig.builder().threadId(runId).build()
 
-/** SPIKE: set SNAPSHOT_EVERY to run every test with checkpoints stored as changes. */
-val snapshotEvery: Int = System.getenv("SNAPSHOT_EVERY")?.toInt() ?: 0
+/** Set by the `deltaTest` task, which runs the same tests with checkpoints stored as changes. */
+val snapshotEvery: Int = System.getProperty("durable.snapshotEvery")?.toInt() ?: 0
 
 fun saver(store: HistoryStore, subgraphs: Map<String, SubgraphStart> = emptyMap()) =
     EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery)

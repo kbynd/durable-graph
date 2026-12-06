@@ -38,7 +38,8 @@ class RefundDeskTest {
         managerHas: Duration = Duration.ofHours(1),
         lease: Duration = Duration.ofSeconds(2),
         telemetry: Telemetry = Telemetry.NONE,
-    ) = Desk(url, Shop.Knobs(paymentDelayMillis = 0), managerHas, lease, telemetry = telemetry, filesIfNew = files).also {
+        snapshotEvery: Int = 10,
+    ) = Desk(url, Shop.Knobs(paymentDelayMillis = 0), managerHas, lease, telemetry = telemetry, filesIfNew = files, snapshotEvery = snapshotEvery).also {
             desks += it
             it.runner.start()
         }
@@ -130,12 +131,27 @@ class RefundDeskTest {
     }
 
     @Test
-    fun `large payloads of the log are kept beside it`() {
-        val desk = desk()
+    fun `large payloads of the log are kept beside it, when checkpoints are whole`() {
+        val desk = desk(snapshotEvery = 0)
         desk.finish("A-100")
         assertTrue(filesIn("payloads") > 0)
         val longest = desk.shop.logSize().substringAfter("longest ").toInt()
         assertTrue(longest < 1_000, "no row of the log is large: $longest")
+    }
+
+    @Test
+    fun `stored as changes, the log's rows stay small, and a case is read back the same`() {
+        val whole = desk(snapshotEvery = 0)
+        whole.finish("A-100")
+        val traceWhole = whole.trace("A-100")
+        val wholeChars = whole.shop.logSize().substringAfter("rows, ").substringBefore(" characters").toLong()
+
+        val changes = desk(snapshotEvery = 10)
+        changes.finish("D-400")
+        assertEquals(traceWhole.replace("A-100", "D-400"), changes.trace("D-400"))
+        assertEquals("refunded", changes.state("D-400")?.text("outcome"))
+        val allChars = changes.shop.logSize().substringAfter("rows, ").substringBefore(" characters").toLong()
+        assertTrue(allChars - wholeChars < wholeChars, "the second case, stored as changes, took less: $wholeChars, then $allChars")
     }
 
     @Test
@@ -209,7 +225,7 @@ class RefundDeskTest {
     fun `the library's metrics reach OpenTelemetry`() {
         val reader = InMemoryMetricReader.create()
         val sdk = OpenTelemetrySdk.builder().setMeterProvider(SdkMeterProvider.builder().registerMetricReader(reader).build()).build()
-        val desk = desk(telemetry = OpenTelemetryTelemetry(sdk))
+        val desk = desk(telemetry = OpenTelemetryTelemetry(sdk), snapshotEvery = 0)
         desk.finish("A-100", scan())
 
         val metrics = reader.collectAllMetrics()

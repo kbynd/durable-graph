@@ -25,3 +25,14 @@ tasks.test {
     useJUnitPlatform()
 }
 
+// The same tests again, with checkpoints stored as changes and a whole one every third.
+val deltaTest by tasks.registering(Test::class) {
+    description = "Runs the tests with checkpoints stored as changes."
+    group = "verification"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath
+    useJUnitPlatform()
+    systemProperty("durable.snapshotEvery", "3")
+}
+tasks.check { dependsOn(deltaTest) }
+

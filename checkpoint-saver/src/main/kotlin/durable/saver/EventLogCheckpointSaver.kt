@@ -7,6 +7,7 @@ import durable.Kind
 import durable.LogErasedException
 import durable.NewEvent
 import durable.WorkflowEvent
+import durable.trace.TraceStep
 import durable.trace.langgraph4j.idempotencyKey
 import org.bsc.async.AsyncGenerator
 import org.bsc.langgraph4j.GraphDefinition
@@ -105,10 +106,21 @@ class EventLogCheckpointSaver<S : AgentState>(
     private val serializer: StateSerializer<S>,
     private val subgraphs: Map<String, SubgraphStart> = emptyMap(),
     /**
-     * SPIKE. 0 stores the whole state in every checkpoint. Above 1, a checkpoint stores only what
-     * changed since the one before it, as the entries replaced and the items appended to a list,
-     * and every [snapshotEvery]th is whole, so that rebuilding a state replays fewer than that
-     * many. Checkpoints written either way are read either way.
+     * How checkpoints are stored. 0, the default, stores the whole state in each. Above 1, a
+     * checkpoint stores only what changed since the one before it, and every [snapshotEvery]th
+     * is whole, so that rebuilding a state replays fewer than that many changes.
+     *
+     * The log then grows with what a run adds, not with the size of its state times its steps:
+     * a list that gains an item a step, or a large value that never changes, is stored once. A
+     * resume decodes up to [snapshotEvery] states, not one. 10 to 25 suits most graphs.
+     *
+     * Only values that are equal are taken to be unchanged, and only for strings, numbers,
+     * booleans, enums, lists and maps of those, and trace steps: any other value is stored
+     * whole whenever it appears. Do not change a value in place after a node returned it.
+     *
+     * Checkpoints written either way are read either way, so this can be switched on or off at
+     * any time, but **older versions of this library cannot read the changes** ("unknown
+     * checkpoint format cp2"): upgrade every process before turning it on.
      */
     private val snapshotEvery: Int = 0,
 ) : AbstractCheckpointSaver() {
@@ -728,6 +740,10 @@ class EventLogCheckpointSaver<S : AgentState>(
         }
         val depth = baseDepth + 1
         val change = change(base.state(), c.state())
+        // A state that is mostly replaced gains nothing, and would cost a resume more.
+        if (change.getValue(CHANGE_REPLACED).let { (it as Map<*, *>).size * 2 > c.state().size }) {
+            return (header + serializer.writeDataAsString(c.state())).joinToString("\n") to 0
+        }
         return (listOf(CHANGE_FORMAT) + header.drop(1) + depth.toString() + serializer.writeDataAsString(change)).joinToString("\n") to depth
     }
 
@@ -738,13 +754,31 @@ class EventLogCheckpointSaver<S : AgentState>(
         for ((key, now) in after) {
             val was = before[key]
             when {
-                was == now -> Unit
-                was is List<*> && now is List<*> && now.size > was.size && now.subList(0, was.size) == was ->
+                same(was, now) -> Unit
+                was is List<*> && now is List<*> && now.size > was.size && same(now.subList(0, was.size), was) ->
                     appended[key] = ArrayList(now.subList(was.size, now.size))
                 else -> replaced[key] = now
             }
         }
         return mapOf(CHANGE_REPLACED to replaced, CHANGE_APPENDED to appended, CHANGE_REMOVED to ArrayList(before.keys - after.keys))
+    }
+
+    /**
+     * Whether two values are certainly the same. A class with an equals that is not known to
+     * compare everything could call a changed value unchanged, and the state would be lost: such
+     * values are never taken to be the same.
+     */
+    private fun same(a: Any?, b: Any?): Boolean = when {
+        a == null || b == null -> false
+        a is String && b is String -> a == b
+        a is Number && b is Number -> a.javaClass == b.javaClass && a == b
+        a is Boolean && b is Boolean -> a == b
+        a is Char && b is Char -> a == b
+        a is Enum<*> && b is Enum<*> -> a === b
+        a is TraceStep && b is TraceStep -> a == b
+        a is List<*> && b is List<*> -> a.size == b.size && a.indices.all { same(a[it], b[it]) }
+        a is Map<*, *> && b is Map<*, *> -> a.size == b.size && a.all { (k, v) -> b.containsKey(k) && same(v, b[k]) }
+        else -> false
     }
 
     private fun applied(before: Map<String, Any>, change: Map<String, Any>): Map<String, Any> {
