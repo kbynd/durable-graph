@@ -61,8 +61,7 @@ class CheckpointGrowthTest {
         val telemetry = RecordingTelemetry()
         val store = PostgresHistoryStore(pool, telemetry = telemetry).apply { migrate() }
         val queue = PostgresRunQueue(pool)
-        // LangGraph4j stops a run after 25 steps unless told otherwise.
-        val w = worker(store, queue, telemetry = telemetry, configure = { it.recursionLimit(steps + 10) }) { saver ->
+        val w = worker(store, queue, telemetry = telemetry, stepLimit = steps + 10) { saver ->
             val g = StateGraph<AgentState>(channels, serializer())
             val names = List(steps) { "step$it" }
             names.forEachIndexed { i, name ->

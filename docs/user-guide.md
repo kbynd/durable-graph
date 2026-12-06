@@ -313,7 +313,8 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 | `timers` | none | Which pauses end [by themselves](#timers), and when |
 | `clock` | system UTC | What timers are compared with |
 | `handBackDelay` | the lease | How long a run this graph cannot go on with is left before the next claim |
-| `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor. **LangGraph4j stops a run that takes more than 25 steps without pausing** ("Maximum number of iterations (25) reached"): raise it with `it.recursionLimit(…)` for long chains or loops |
+| `stepLimit` | 25 | Most steps a worker takes on a run before it pauses or finishes; more fails the run ("Maximum number of iterations (25) reached"). A loop that never ends is stopped by it. **Raise it for long chains and loops.** Each claim starts the count again, so a run that pauses is not held to it as a whole |
+| `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor. Applied after `stepLimit`, so it can override it for a run |
 
 ### When a worker is lost
 
