@@ -275,6 +275,10 @@ On its own this does not make two processes safe on one run: until the new one w
 
 Each checkpoint stores the whole state, so the log grows with state size times number of steps. A resume reads only the newest state, plus a few hundred bytes for each earlier event, so its time grows slowly with the number of steps. Reading a run's history reads every state. See the [measurements](../checkpoint-saver/README.md). Keep large data outside the state.
 
+**A value that grows costs more than its size.** Measured on Postgres, with the trace on, a list gaining one 1,000 character message per step stored 23 KB in the log after 5 steps, 305 KB after 20, 1.8 MB after 50 and 7.2 MB after 100: the total grows roughly as the square of the steps, and 100 steps of messages that add up to 100 KB cost 72 times that. A large value that never changes is stored again at every step: a 200,000 character value stored 28 MB over 100 steps. In both runs saves took a few milliseconds and a resume 5 to 20 ms, so the cost to plan for is storage, not time. Real text compresses, and Postgres compresses large values, so expect less on disk: the shape stays. The measurement is `CheckpointGrowthTest`, run with `DURABLE_GROWTH=1`.
+
+If runs are long, keep messages and documents outside the state and put only a reference in it, and retire old runs with [archiving](#archiving-old-conversations).
+
 ## Running with several workers
 
 A `Runner` claims the runs that need a worker, resumes each from its checkpoint, and keeps a lease on it while the graph runs. Start as many as you like, in any number of processes, on the same database.
@@ -309,7 +313,7 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 | `timers` | none | Which pauses end [by themselves](#timers), and when |
 | `clock` | system UTC | What timers are compared with |
 | `handBackDelay` | the lease | How long a run this graph cannot go on with is left before the next claim |
-| `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor |
+| `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor. **LangGraph4j stops a run that takes more than 25 steps without pausing** ("Maximum number of iterations (25) reached"): raise it with `it.recursionLimit(…)` for long chains or loops |
 
 ### When a worker is lost
 
