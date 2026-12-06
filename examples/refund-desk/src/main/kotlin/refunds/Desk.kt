@@ -3,6 +3,17 @@ package refunds
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import durable.Subject
+import java.nio.file.Path
+import java.nio.file.Files
+import durable.adk.LogSessionService
+import durable.Telemetry
+import durable.FileBlobStore
+import durable.Cleanup
+import durable.BlobOffloadingStore
+import durable.ArchivingStore
+import durable.Archiver
+import durable.ArchiveReport
+import durable.ArchivePolicy
 import durable.postgres.PostgresConversationRegistry
 import durable.postgres.PostgresHistoryStore
 import durable.postgres.PostgresRunQueue
@@ -35,6 +46,9 @@ class Desk(
     /** How long a silent worker keeps a case. Short, so that killing one is quick to watch. */
     lease: Duration = Duration.ofSeconds(System.getenv("LEASE_SECONDS")?.toLong() ?: 5),
     listener: RunnerListener = object : RunnerListener {},
+    private val telemetry: Telemetry = Telemetry.NONE,
+    /** Where receipts and archives are kept, if no process has said yet. Every process must see it. */
+    filesIfNew: Path = Path.of(System.getenv("REFUNDS_FILES") ?: "build/refunds-files").toAbsolutePath(),
 ) : AutoCloseable {
     private val pool = HikariDataSource(
         HikariConfig().apply {
@@ -43,12 +57,21 @@ class Desk(
             minimumIdle = 0
         },
     )
-    val store = PostgresHistoryStore(pool).apply { migrate() }
+    private val log = PostgresHistoryStore(pool, telemetry = telemetry).apply { migrate() }
     private val queue = PostgresRunQueue(pool)
     private val registry = PostgresConversationRegistry(pool)
     val shop = Shop(pool, knobs).apply { migrate() }
+    val files: Path = Path.of(shop.setting("files", filesIfNew.toString()))
+
+    // The order matters: archiving sits on the database, and offloading on top of it, so
+    // that an archive holds references to the large payloads and not the payloads.
+    private val archive = ArchivingStore(log, FileBlobStore(files.resolve("archive")), telemetry = telemetry)
+    val store = BlobOffloadingStore(archive, FileBlobStore(files.resolve("payloads")), threshold = 10_000, telemetry = telemetry)
+
+    // Everything below reads and writes through `store`, never through `log`.
+    private val sessions = LogSessionService(store, registry)
     private val saver = EventLogCheckpointSaver(store, serializer())
-    private val graph = refundGraph(shop, saver)
+    private val graph = refundGraph(shop, saver, sessions, Assessor(sessions))
 
     /** When a manager's pause ends by itself. Kept in the log once set. */
     private val timers = TimerPolicy<AgentState> { node, _ ->
@@ -66,12 +89,49 @@ class Desk(
         nodeRetry = mapOf("check_fraud" to RetryPolicy.exponential(maxAttempts = 4, first = Duration.ofSeconds(1))),
         timers = timers,
         conversations = registry,
+        telemetry = telemetry,
     )
 
-    /** Opens a refund case for an order. Opening it again changes nothing. */
-    fun open(orderId: String): Boolean {
+    /**
+     * Opens a refund case for an order, with a scanned [receipt] if there is one. Opening it
+     * again changes nothing. Everything about the case is recorded under the customer.
+     */
+    fun open(orderId: String, receipt: String? = null): Boolean {
         val order = shop.order(orderId)
-        return runner.submit(caseOf(orderId), mapOf("orderId" to orderId), Subject.known(order.customer))
+        val input = mapOf("orderId" to orderId) + (receipt?.let { mapOf("receipt" to it) }.orEmpty())
+        return runner.submit(caseOf(orderId), input, Subject.known(order.customer))
+    }
+
+    /**
+     * Moves cases that have been quiet for [quiet] to the archive. They can still be looked
+     * at, and nothing more can be done with them. A real desk would run this daily.
+     */
+    fun archive(quiet: Duration): ArchiveReport = Archiver(
+        archive, registry, queue, ArchivePolicy(known = quiet),
+        // Nothing is held back, so that running it again at once, as someone trying it will, looks again.
+        recheck = Duration.ZERO,
+    ).run()
+
+    /**
+     * Erases everything the library holds about a customer: cases, receipts, archives, the
+     * agent's conversations and what was remembered. The shop's own tables are the shop's job.
+     */
+    fun forget(customer: String): Int = Cleanup(store, registry, queue).erase(Subject.known(customer))
+
+    /** What the shop remembers about a customer. */
+    fun remembered(customer: String): Map<String, Any> = sessions.userState(APP, customer)
+
+    /** Where the data is: the log's rows, and the files beside it. */
+    fun storage(): String {
+        fun count(directory: String): String {
+            val root = files.resolve(directory)
+            if (!Files.isDirectory(root)) return "0 files"
+            Files.walk(root).use { walk ->
+                val sizes = walk.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.toArray()
+                return "${sizes.size} files, ${sizes.sum()} bytes"
+            }
+        }
+        return "event log: ${shop.logSize()}\nlarge payloads: ${count("payloads")}\narchives: ${count("archive")}\nfiles are in $files"
     }
 
     /**

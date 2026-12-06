@@ -1,6 +1,14 @@
 package refunds
 
 import durable.RunStatus
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.nio.file.Files
+import io.opentelemetry.sdk.testing.exporter.InMemoryMetricReader
+import io.opentelemetry.sdk.metrics.SdkMeterProvider
+import io.opentelemetry.sdk.OpenTelemetrySdk
+import durable.otel.OpenTelemetryTelemetry
+import durable.Telemetry
+import durable.Metric
 import durable.runner.SignalResult
 import durable.testkit.TestPostgres
 import java.io.File
@@ -17,6 +25,7 @@ class RefundDeskTest {
     private val url = TestPostgres.newDatabaseUrl()
     private val desks = mutableListOf<Desk>()
     private val processes = mutableListOf<Process>()
+    private val files = Files.createTempDirectory("refunds")
 
     @AfterTest
     fun stop() {
@@ -24,8 +33,11 @@ class RefundDeskTest {
         desks.forEach { it.close() }
     }
 
-    private fun desk(managerHas: Duration = Duration.ofHours(1), lease: Duration = Duration.ofSeconds(2)) =
-        Desk(url, Shop.Knobs(paymentDelayMillis = 0), managerHas, lease).also {
+    private fun desk(
+        managerHas: Duration = Duration.ofHours(1),
+        lease: Duration = Duration.ofSeconds(2),
+        telemetry: Telemetry = Telemetry.NONE,
+    ) = Desk(url, Shop.Knobs(paymentDelayMillis = 0), managerHas, lease, telemetry = telemetry, filesIfNew = files).also {
             desks += it
             it.runner.start()
         }
@@ -49,7 +61,7 @@ class RefundDeskTest {
         assertEquals("refunded", desk.state("A-100")?.text("outcome"))
         assertEquals(1, desk.shop.payments().size)
         assertEquals(listOf("ana: we refunded 25 for your phone case"), desk.shop.messages())
-        assertContains(desk.trace("A-100"), "decide#0  <- check_")
+        assertContains(desk.trace("A-100"), "assess#0  <- check_")
         assertEquals(false, desk.open("A-100"), "opening again changes nothing")
     }
 
@@ -88,13 +100,116 @@ class RefundDeskTest {
         assertEquals(emptyList(), desk.shop.payments())
     }
 
+    private fun Desk.finish(order: String, receipt: String? = null) {
+        open(order, receipt)
+        await("$order to finish") { status(order) == RunStatus.DONE }
+    }
+
+    private fun filesIn(directory: String): Int {
+        val root = files.resolve(directory)
+        if (!Files.isDirectory(root)) return 0
+        return Files.walk(root).use { walk -> walk.filter { Files.isRegularFile(it) }.count().toInt() }
+    }
+
+    @Test
+    fun `a large receipt is kept beside the log, and the case reads it back whole`() {
+        val desk = desk()
+        val receipt = scan()
+        desk.finish("A-100", receipt)
+
+        assertEquals(receipt, desk.state("A-100")?.text("receipt"))
+        assertTrue(filesIn("payloads") > 0, "the large payloads are files")
+        val longest = desk.shop.logSize().substringAfter("longest ").toInt()
+        assertTrue(longest < 10_000, "no row of the log is large: $longest")
+        assertContains(desk.state("A-100")?.text("note").orEmpty(), "a receipt of ${receipt.length} characters")
+    }
+
+    @Test
+    fun `what the shop remembers reaches the agent, and a frequent customer needs a manager`() {
+        val desk = desk()
+        desk.finish("A-100")
+        assertContains(desk.state("A-100")?.text("note").orEmpty(), "Refunded before: nothing.")
+        desk.finish("A-101")
+        assertContains(desk.state("A-101")?.text("note").orEmpty(), "A-100")
+        assertEquals(listOf("A-100", "A-101"), desk.remembered("ana")["refunded"])
+
+        desk.open("A-102")
+        await("the third to wait for a manager") { desk.status("A-102") == RunStatus.SLEEPING }
+        assertEquals(2, desk.shop.payments().size)
+    }
+
+    @Test
+    fun `finished cases are archived and can still be looked at, and waiting ones stay`() {
+        val desk = desk()
+        desk.finish("A-100")
+        desk.open("B-200")
+        await("the large case to wait") { desk.status("B-200") == RunStatus.SLEEPING }
+        val trace = desk.trace("A-100")
+
+        val report = desk.archive(Duration.ZERO)
+
+        assertEquals(emptyMap(), report.failures)
+        assertEquals(2, report.archived, "ana's case and the agent's conversation about it")
+        assertTrue(filesIn("archive") >= 2)
+        assertEquals("A-100".let { "$it: DONE  refunded" }, desk.describe("A-100"))
+        assertEquals(trace, desk.trace("A-100"))
+        assertEquals(SignalResult.DELIVERED, desk.answer("B-200", true), "the waiting case was left alone")
+        await("it to finish") { desk.status("B-200") == RunStatus.DONE }
+    }
+
+    @Test
+    fun `forgetting a customer erases cases, receipts, archives and what was remembered, and nobody else's`() {
+        val desk = desk()
+        desk.finish("A-100", scan())
+        desk.finish("C-300")
+        desk.archive(Duration.ZERO)
+        desk.finish("A-101", scan())
+        val chiBefore = desk.trace("C-300")
+
+        assertTrue(desk.forget("ana") > 0)
+
+        assertEquals("A-100: no case", desk.describe("A-100"))
+        assertEquals("A-101: no case", desk.describe("A-101"))
+        assertEquals(emptyMap(), desk.remembered("ana"))
+        assertEquals(0, filesIn("payloads"), "only ana had receipts")
+        assertEquals("C-300: DONE  refunded", desk.describe("C-300"))
+        assertEquals(chiBefore, desk.trace("C-300"))
+        assertEquals(2, filesIn("archive"), "chi's two")
+    }
+
+    @Test
+    fun `the library's metrics reach OpenTelemetry`() {
+        val reader = InMemoryMetricReader.create()
+        val sdk = OpenTelemetrySdk.builder().setMeterProvider(SdkMeterProvider.builder().registerMetricReader(reader).build()).build()
+        val desk = desk(telemetry = OpenTelemetryTelemetry(sdk))
+        desk.finish("A-100", scan())
+
+        val metrics = reader.collectAllMetrics()
+        val names = metrics.map { it.name }.toSet()
+        for (expected in listOf(Metric.APPENDS, Metric.CLAIMS, Metric.RUNS_FINISHED, Metric.BLOBS_OFFLOADED, Metric.BACKLOG)) {
+            assertContains(names, expected)
+        }
+        assertContains(metrics.flatMap(::line).joinToString("\n"), "durable.runs.finished{status=\"done\"} 1")
+        sdk.close()
+    }
+
+    @Test
+    fun `a worker prints its metrics and spans`() {
+        val printed = ConcurrentLinkedQueue<String>()
+        Metrics(Duration.ofMillis(200)) { printed.add(it) }.use { metrics ->
+            desk(telemetry = metrics.telemetry).finish("A-100")
+            await("the metrics to be printed: $printed") { printed.any { "durable.runs.finished" in it } }
+            await("the run's span: $printed") { printed.any { it.startsWith("span durable.run") } }
+        }
+    }
+
     /**
      * A real worker process, killed after the money moved and before it could say so.
      * The next worker must not pay again on its own.
      */
     @Test
     fun `a worker killed while paying leaves a question for a person, and nothing is paid twice`() {
-        val looker = Desk(url, lease = Duration.ofSeconds(2)).also { desks += it }
+        val looker = Desk(url, lease = Duration.ofSeconds(2), filesIfNew = files).also { desks += it }
         looker.open("A-100")
         val log = File.createTempFile("worker", ".log")
         val worker = ProcessBuilder(

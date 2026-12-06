@@ -55,4 +55,4 @@ Requires JDK 17. Tests download Postgres binaries and run their own server; no D
 
 ## Example
 
-[A refund desk](examples/refund-desk/README.md): a worked example with parallel checks, approvals, timers, a protected payment and workers you can kill.
+[A refund desk](examples/refund-desk/README.md): a worked example with parallel checks, approvals, timers, a protected payment, workers you can kill, large receipts, an ADK agent, archiving, erasure and metrics.

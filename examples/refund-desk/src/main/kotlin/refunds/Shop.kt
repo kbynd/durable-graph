@@ -23,18 +23,35 @@ class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
             st.execute("CREATE TABLE IF NOT EXISTS shop_payments (idempotency_key TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount INT NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS shop_fraud_calls (order_id TEXT PRIMARY KEY, calls INT NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS shop_messages (idempotency_key TEXT PRIMARY KEY, customer TEXT NOT NULL, body TEXT NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS shop_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             st.execute(
                 """
                 INSERT INTO shop_orders VALUES
                     ('A-100', 'ana', 25, 'phone case', FALSE),
                     ('B-200', 'ben', 900, 'laptop', FALSE),
                     ('C-300', 'chi', 40, 'headphones', TRUE),
-                    ('D-400', 'dee', 30, 'kettle', FALSE)
+                    ('D-400', 'dee', 30, 'kettle', FALSE),
+                    ('A-101', 'ana', 30, 'charger', FALSE),
+                    ('A-102', 'ana', 20, 'cable', FALSE)
                 ON CONFLICT (id) DO NOTHING
                 """.trimIndent(),
             )
         }
     }
+
+    /** The value of [name], which the first process to ask sets to [orElse], so that all of them agree. */
+    fun setting(name: String, orElse: String): String {
+        update("INSERT INTO shop_settings VALUES (?, ?) ON CONFLICT (name) DO NOTHING", name, orElse)
+        return ds.connection.use { c ->
+            c.prepareStatement("SELECT value FROM shop_settings WHERE name = ?").use { ps ->
+                ps.setString(1, name)
+                ps.executeQuery().use { it.next(); it.getString(1) }
+            }
+        }
+    }
+
+    /** How many rows the event log holds, and how large they are together. */
+    fun logSize(): String = rows("SELECT count(*) || ' rows, ' || COALESCE(sum(length(payload)), 0) || ' characters, longest ' || COALESCE(max(length(payload)), 0) FROM workflow_events").single()
 
     fun order(id: String): Order = ds.connection.use { c ->
         c.prepareStatement("SELECT * FROM shop_orders WHERE id = ?").use { ps ->
