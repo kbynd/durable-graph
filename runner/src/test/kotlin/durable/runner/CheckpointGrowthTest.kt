@@ -50,7 +50,7 @@ class CheckpointGrowthTest {
 
     private fun percentile(values: List<Double>, p: Double) = values.sorted()[((values.size - 1) * p).toInt()]
 
-    private fun measure(steps: Int, messageChars: Int, bigChars: Int): Measured {
+    private fun measure(steps: Int, messageChars: Int, bigChars: Int, snapshotEvery: Int = 0): Measured {
         val pool = HikariDataSource(
             HikariConfig().apply {
                 dataSource = TestPostgres.dataSource(TestPostgres.newDatabaseUrl())
@@ -61,7 +61,7 @@ class CheckpointGrowthTest {
         val telemetry = RecordingTelemetry()
         val store = PostgresHistoryStore(pool, telemetry = telemetry).apply { migrate() }
         val queue = PostgresRunQueue(pool)
-        val w = worker(store, queue, telemetry = telemetry, stepLimit = steps + 10) { saver ->
+        val w = worker(store, queue, telemetry = telemetry, stepLimit = steps + 10, snapshotEvery = snapshotEvery) { saver ->
             val g = StateGraph<AgentState>(channels, serializer())
             val names = List(steps) { "step$it" }
             names.forEachIndexed { i, name ->
@@ -119,31 +119,39 @@ class CheckpointGrowthTest {
 
     private fun kb(chars: Long) = "%,d".format(chars / 1_000)
 
-    private fun report(title: String, runs: List<Measured>): String {
-        val first = runs.first()
-        val last = runs.last()
-        val exponent = ln(last.totalChars.toDouble() / first.totalChars) / ln(last.steps.toDouble() / first.steps)
-        val rows = runs.joinToString("\n") { m ->
-            "  %4d steps  %5d rows  %9s KB total, %9s KB on disk  %6s KB per step  save p50 %5.1f p99 %5.1f ms  resume %6.1f ms  | delta model: K=10 %8s KB, K=25 %8s KB".format(
-                m.steps, m.rows, kb(m.totalChars), kb(m.storedBytes), kb(m.totalChars / m.steps), m.saveP50, m.saveP99, m.resumeMillis,
-                kb(m.deltaChars(10)), kb(m.deltaChars(25)),
+    private fun report(title: String, whole: List<Measured>, ten: List<Measured>, twentyFive: List<Measured>): String {
+        val exponent = ln(whole.last().totalChars.toDouble() / whole.first().totalChars) / ln(whole.last().steps.toDouble() / whole.first().steps)
+        val rows = whole.indices.joinToString("\n") { i ->
+            val w = whole[i]
+            val a = ten[i]
+            val b = twentyFive[i]
+            "  %4d steps | whole: %8s KB, save p50 %4.1f, resume %5.1f ms | every 10th whole: %7s KB (model %7s), save p50 %4.1f, resume %5.1f ms | every 25th: %7s KB (model %7s), save p50 %4.1f, resume %5.1f ms".format(
+                w.steps, kb(w.totalChars), w.saveP50, w.resumeMillis,
+                kb(a.totalChars), kb(w.deltaChars(10)), a.saveP50, a.resumeMillis,
+                kb(b.totalChars), kb(w.deltaChars(25)), b.saveP50, b.resumeMillis,
             )
         }
-        return "$title\n$rows\n  total grows as steps^${"%.2f".format(exponent)} (1 is linear, 2 is quadratic)"
+        return "$title\n$rows\n  whole checkpoints: total grows as steps^${"%.2f".format(exponent)} (1 is linear, 2 is quadratic)"
     }
 
     @Test
     fun `how the storage of a run grows with its steps`() {
         assumeTrue(System.getenv("DURABLE_GROWTH") != null, "set DURABLE_GROWTH to run this measurement")
         val stepCounts = listOf(5, 20, 50, 100)
-        val growing = stepCounts.map { measure(it, messageChars = 1_000, bigChars = 0) }
-        val unchanging = stepCounts.map { measure(it, messageChars = 50, bigChars = 200_000) }
+        fun series(messageChars: Int, bigChars: Int, every: Int) = stepCounts.map { measure(it, messageChars, bigChars, every) }
+        val growing = series(1_000, 0, 0)
+        val growingTen = series(1_000, 0, 10)
+        val growingTwentyFive = series(1_000, 0, 25)
+        val unchanging = series(50, 200_000, 0)
+        val unchangingTen = series(50, 200_000, 10)
+        val unchangingTwentyFive = series(50, 200_000, 25)
         println(
             "CHECKPOINT GROWTH on Postgres (characters stored in the log, tracing on)\n" +
-                report("A growing list: one message of 1,000 characters added at each step", growing) + "\n" +
-                report("A large value that never changes: 200,000 characters, and a 50 character message at each step", unchanging),
+                report("A growing list: one message of 1,000 characters added at each step", growing, growingTen, growingTwentyFive) + "\n" +
+                report("A large value that never changes: 200,000 characters, and a 50 character message at each step", unchanging, unchangingTen, unchangingTwentyFive),
         )
 
+        assertTrue(growingTen.last().totalChars < growing.last().totalChars / 3, "changes are much smaller than whole states")
         assertTrue(growing.zipWithNext().all { (a, b) -> b.totalChars > a.totalChars }, "longer runs store more")
         assertTrue(unchanging.last().totalChars > 100 * 200_000, "the large value is stored again at every step")
     }
