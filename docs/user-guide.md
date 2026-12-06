@@ -568,6 +568,8 @@ val store = BlobOffloadingStore(log, FileBlobStore(Path.of("/mnt/shared/blobs"))
 - `durable.blobs.offloaded` counts the payloads kept in blob storage, and `durable.blob.bytes` is their sizes.
 - Blob-store backups, and the versions that S3 or a disk keeps, are not reached by erasing. Set their lifetimes where they are kept.
 
+**Files do not belong in state.** Offloading keeps the database's rows small, not the total: every checkpoint holds its own copy of the state. Keep documents and images in a store of your own, put a reference that names **one version** in state, upload with the node's idempotency key, and delete them [when the conversation is erased](#data-kept-elsewhere). The [refund desk](../examples/refund-desk/README.md) shows it.
+
 ## Archiving old conversations
 
 A finished conversation costs database space for ever. **Archiving** moves the log of a conversation that has been quiet for a period you choose out of the database, into a blob store, and leaves one small marker row. The conversation can still be read, more slowly. Like erasing, it **happens only if you ask for it**: nothing is archived unless a period is set.
@@ -655,6 +657,21 @@ ADK user state is erased after the user's last conversation. Data can outlive it
 
 - **Always pass the queue** if runs go through one. Without it, paused work looks finished.
 - A session is protected by a run only if **both are recorded under the same subject**. Give `submit` the subject that the session service derives. A run submitted just as an old session is being erased does not save it.
+
+### Data kept elsewhere
+
+What your application keeps about a conversation outside the library, such as files, tickets or rows of its own, is yours to delete. Give `Cleanup` a listener, and it is told of each conversation it erases, on request or by retention:
+
+```kotlin
+val cleanup = Cleanup(store, conversations, queue, retention, listener = ErasureListener { conversation ->
+    documents.deleteAll(conversation.logId)      // for a graph run, the run id
+})
+```
+
+- It is called **after** the logs are erased, so that nothing is deleted for a conversation that is then kept. The logs cannot be read any more: file your data under the run id, or keep your own index.
+- If it throws, the conversation stays recorded and is dealt with again: by the next `run`, or when you call `erase` again. So it **may be called more than once**, and deleting what is already gone must be harmless.
+- It is also called for ADK sessions and user state, with their log ids.
+- Record whose a conversation is **before** you store anything about it elsewhere, or erasing cannot find it.
 
 ### What erasing does not reach
 

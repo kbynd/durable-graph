@@ -72,6 +72,7 @@ fun refundGraph(
     saver: EventLogCheckpointSaver<AgentState>,
     sessions: LogSessionService,
     assessor: Assessor,
+    attachments: Attachments,
 ): CompiledGraph<AgentState> {
     val g = StateGraph<AgentState>(mapOf(TRACE_KEY to traceChannel()), serializer())
 
@@ -104,7 +105,8 @@ fun refundGraph(
     // rerun does not ask the model again.
     g.addNode("assess", saver.reusing(node { state, config ->
         val order = state.order()
-        val receipt = state.text("receipt")?.let { "a receipt of ${it.length} characters" } ?: "no receipt"
+        // State holds only the reference. The agent is told about the file, not given it.
+        val receipt = state.text("receipt")?.let { attachments.describe(it) } ?: "no receipt"
         val note = assessor.assess(
             order.customer, Desk.caseOf(order.id), config.idempotencyKey().orElseThrow(),
             "Order ${order.id}: ${order.amount} for a ${order.item}, with $receipt.",

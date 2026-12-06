@@ -7,7 +7,6 @@ import durable.RunStatus
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres
 import java.io.File
 import java.time.Duration
-import java.util.Base64
 import java.util.Random
 
 private const val DEFAULT_URL = "jdbc:postgresql://localhost:54329/postgres?user=postgres"
@@ -27,6 +26,8 @@ private val USAGE = """
       remembered <customer>       what the shop remembers about ana, ben, chi or dee
       archive [seconds]           archive cases quiet that long (default: 30 days)
       forget <customer>           erase everything held about a customer
+      expire <seconds>            erase cases quiet that long, as a retention job would
+      attach <order>              upload another version of a case's receipt
       storage                     where the data is, and how much
 """.trimIndent()
 
@@ -53,6 +54,12 @@ fun main(args: Array<String>) {
                 report.failures.forEach { (id, e) -> println("could not archive $id: ${e.message}") }
             }
             "storage" -> println(desk.storage())
+            "attach" -> println(desk.attach(order(), scan()))
+            "expire" -> {
+                val report = desk.expire(Duration.ofSeconds(requireNotNull(order) { "after how many quiet seconds?" }.toLong()))
+                println("erased ${report.erased}, kept ${report.kept}")
+                report.failures.forEach { (id, e) -> println("could not erase $id: ${e.message}") }
+            }
             "status" -> println(desk.describe(order()))
             "approve", "reject" -> println(
                 desk.answer(order(), command == "approve", if (args.getOrNull(2) == "senior") SENIOR else MANAGER),
@@ -70,8 +77,8 @@ fun main(args: Array<String>) {
     }
 }
 
-/** Stands for a scanned receipt: about 200 KB of text. */
-internal fun scan(): String = Base64.getEncoder().encodeToString(ByteArray(150_000).also { Random(1).nextBytes(it) })
+/** Stands for a scanned receipt: about 200 KB. */
+internal fun scan(seed: Long = 1): ByteArray = ByteArray(200_000).also { Random(seed).nextBytes(it) }
 
 private fun database() {
     val directory = File(System.getenv("REFUNDS_DATA") ?: "build/refunds-db").absoluteFile

@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -100,7 +101,7 @@ class RefundDeskTest {
         assertEquals(emptyList(), desk.shop.payments())
     }
 
-    private fun Desk.finish(order: String, receipt: String? = null) {
+    private fun Desk.finish(order: String, receipt: ByteArray? = null) {
         open(order, receipt)
         await("$order to finish") { status(order) == RunStatus.DONE }
     }
@@ -112,16 +113,43 @@ class RefundDeskTest {
     }
 
     @Test
-    fun `a large receipt is kept beside the log, and the case reads it back whole`() {
+    fun `a receipt is kept outside the state, which holds a reference to one version of it`() {
         val desk = desk()
         val receipt = scan()
-        desk.finish("A-100", receipt)
+        desk.open("B-200", receipt)
+        await("the case to wait") { desk.status("B-200") == RunStatus.SLEEPING }
+        assertEquals("refund-B-200@2", desk.attach("B-200", scan(seed = 2)), "a newer version, uploaded while it waits")
+        desk.open("B-200", scan(seed = 3))
+        desk.answer("B-200", true)
+        await("the case to finish") { desk.status("B-200") == RunStatus.DONE }
 
-        assertEquals(receipt, desk.state("A-100")?.text("receipt"))
-        assertTrue(filesIn("payloads") > 0, "the large payloads are files")
+        assertEquals("refund-B-200@1", desk.state("B-200")?.text("receipt"))
+        assertContentEquals(receipt, desk.receipt("B-200"), "the file the case was opened with")
+        assertContains(desk.state("B-200")?.text("note").orEmpty(), "receipt.txt (200000 bytes, version 1)")
+        assertEquals(2, filesIn("attachments"), "opening again uploaded nothing")
+    }
+
+    @Test
+    fun `large payloads of the log are kept beside it`() {
+        val desk = desk()
+        desk.finish("A-100")
+        assertTrue(filesIn("payloads") > 0)
         val longest = desk.shop.logSize().substringAfter("longest ").toInt()
-        assertTrue(longest < 10_000, "no row of the log is large: $longest")
-        assertContains(desk.state("A-100")?.text("note").orEmpty(), "a receipt of ${receipt.length} characters")
+        assertTrue(longest < 1_000, "no row of the log is large: $longest")
+    }
+
+    @Test
+    fun `a retention job erases old cases and their receipts`() {
+        val desk = desk()
+        desk.finish("A-100", scan())
+        desk.open("B-200", scan())
+        await("the large case to wait") { desk.status("B-200") == RunStatus.SLEEPING }
+
+        val report = desk.expire(Duration.ZERO)
+
+        assertEquals(emptyMap(), report.failures)
+        assertEquals("A-100: no case", desk.describe("A-100"))
+        assertEquals(1, filesIn("attachments"), "the waiting case keeps its receipt")
     }
 
     @Test
@@ -161,7 +189,7 @@ class RefundDeskTest {
     fun `forgetting a customer erases cases, receipts, archives and what was remembered, and nobody else's`() {
         val desk = desk()
         desk.finish("A-100", scan())
-        desk.finish("C-300")
+        desk.finish("C-300", scan())
         desk.archive(Duration.ZERO)
         desk.finish("A-101", scan())
         val chiBefore = desk.trace("C-300")
@@ -171,7 +199,7 @@ class RefundDeskTest {
         assertEquals("A-100: no case", desk.describe("A-100"))
         assertEquals("A-101: no case", desk.describe("A-101"))
         assertEquals(emptyMap(), desk.remembered("ana"))
-        assertEquals(0, filesIn("payloads"), "only ana had receipts")
+        assertEquals(1, filesIn("attachments"), "only chi's receipt is left")
         assertEquals("C-300: DONE  refunded", desk.describe("C-300"))
         assertEquals(chiBefore, desk.trace("C-300"))
         assertEquals(2, filesIn("archive"), "chi's two")

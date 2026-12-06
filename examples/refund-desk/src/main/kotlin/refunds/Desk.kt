@@ -3,6 +3,10 @@ package refunds
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import durable.Subject
+import durable.Retention
+import durable.LogErasedException
+import durable.ErasureListener
+import durable.CleanupReport
 import java.nio.file.Path
 import java.nio.file.Files
 import durable.adk.LogSessionService
@@ -63,15 +67,20 @@ class Desk(
     val shop = Shop(pool, knobs).apply { migrate() }
     val files: Path = Path.of(shop.setting("files", filesIfNew.toString()))
 
+    // The threshold is low, so that this small example has something to offload.
     // The order matters: archiving sits on the database, and offloading on top of it, so
     // that an archive holds references to the large payloads and not the payloads.
     private val archive = ArchivingStore(log, FileBlobStore(files.resolve("archive")), telemetry = telemetry)
-    val store = BlobOffloadingStore(archive, FileBlobStore(files.resolve("payloads")), threshold = 10_000, telemetry = telemetry)
+    val store = BlobOffloadingStore(archive, FileBlobStore(files.resolve("payloads")), threshold = 1_000, telemetry = telemetry)
 
     // Everything below reads and writes through `store`, never through `log`.
     private val sessions = LogSessionService(store, registry)
     private val saver = EventLogCheckpointSaver(store, serializer())
-    private val graph = refundGraph(shop, saver, sessions, Assessor(sessions))
+    val attachments = Attachments(pool, files.resolve("attachments")).apply { migrate() }
+    private val graph = refundGraph(shop, saver, sessions, Assessor(sessions), attachments)
+
+    /** Deletes what the desk keeps outside the library about a conversation that is erased. */
+    private val alsoErase = ErasureListener { attachments.deleteAll(it.logId) }
 
     /** When a manager's pause ends by itself. Kept in the log once set. */
     private val timers = TimerPolicy<AgentState> { node, _ ->
@@ -96,11 +105,32 @@ class Desk(
      * Opens a refund case for an order, with a scanned [receipt] if there is one. Opening it
      * again changes nothing. Everything about the case is recorded under the customer.
      */
-    fun open(orderId: String, receipt: String? = null): Boolean {
+    fun open(orderId: String, receipt: ByteArray? = null): Boolean {
         val order = shop.order(orderId)
-        val input = mapOf("orderId" to orderId) + (receipt?.let { mapOf("receipt" to it) }.orEmpty())
-        return runner.submit(caseOf(orderId), input, Subject.known(order.customer))
+        val case = caseOf(orderId)
+        val subject = Subject.known(order.customer)
+        val input = mutableMapOf<String, Any>("orderId" to orderId)
+        if (receipt != null) {
+            // Whose it is goes on record before anything is stored, so that erasing finds it
+            // even if this process stops here.
+            registry.register(case, subject, Instant.now())
+            // The same key each time, so that opening again uploads nothing new.
+            input["receipt"] = attachments.put(case, "$case/receipt", "receipt.txt", receipt)
+        }
+        return try {
+            runner.submit(case, input, subject)
+        } catch (e: LogErasedException) {
+            attachments.deleteAll(case)
+            throw e
+        }
     }
+
+    /** Uploads another version of a case's receipt. The case goes on referring to the one it was opened with. */
+    fun attach(orderId: String, receipt: ByteArray): String =
+        attachments.put(caseOf(orderId), UUID.randomUUID().toString(), "receipt.txt", receipt)
+
+    /** The receipt a case refers to, in the version it was opened with. */
+    fun receipt(orderId: String): ByteArray? = state(orderId)?.text("receipt")?.let(attachments::get)
 
     /**
      * Moves cases that have been quiet for [quiet] to the archive. They can still be looked
@@ -113,10 +143,16 @@ class Desk(
     ).run()
 
     /**
-     * Erases everything the library holds about a customer: cases, receipts, archives, the
-     * agent's conversations and what was remembered. The shop's own tables are the shop's job.
+     * Erases everything the desk holds about a customer: cases, archives, the agent's
+     * conversations, what was remembered and the receipts. The shop's own tables are the shop's job.
      */
-    fun forget(customer: String): Int = Cleanup(store, registry, queue).erase(Subject.known(customer))
+    fun forget(customer: String): Int =
+        Cleanup(store, registry, queue, listener = alsoErase).erase(Subject.known(customer))
+
+    /** Erases cases quiet for [quiet], as a retention job would, receipts included. */
+    fun expire(quiet: Duration): CleanupReport = Cleanup(
+        store, registry, queue, Retention(known = quiet), recheck = Duration.ZERO, listener = alsoErase,
+    ).run()
 
     /** What the shop remembers about a customer. */
     fun remembered(customer: String): Map<String, Any> = sessions.userState(APP, customer)
@@ -131,7 +167,8 @@ class Desk(
                 return "${sizes.size} files, ${sizes.sum()} bytes"
             }
         }
-        return "event log: ${shop.logSize()}\nlarge payloads: ${count("payloads")}\narchives: ${count("archive")}\nfiles are in $files"
+        return "event log: ${shop.logSize()}\nlarge payloads: ${count("payloads")}\narchives: ${count("archive")}\n" +
+            "attachments: ${count("attachments")}\nfiles are in $files"
     }
 
     /**
