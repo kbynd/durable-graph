@@ -107,6 +107,12 @@ class RefundDeskTest {
         await("$order to finish") { status(order) == RunStatus.DONE }
     }
 
+    private fun bytesIn(directory: String): Long {
+        val root = files.resolve(directory)
+        if (!Files.isDirectory(root)) return 0
+        return Files.walk(root).use { walk -> walk.filter { Files.isRegularFile(it) }.mapToLong { Files.size(it) }.sum() }
+    }
+
     private fun filesIn(directory: String): Int {
         val root = files.resolve(directory)
         if (!Files.isDirectory(root)) return 0
@@ -140,18 +146,26 @@ class RefundDeskTest {
     }
 
     @Test
-    fun `stored as changes, the log's rows stay small, and a case is read back the same`() {
+    fun `stored as changes, a case takes less room than stored whole, and is read back the same`() {
+        // Whole checkpoints that are large are kept as files beside the log, so what a case
+        // takes is the rows plus those files.
+        fun stored(desk: Desk) =
+            desk.shop.logSize().substringAfter("rows, ").substringBefore(" characters").toLong() + bytesIn("payloads")
+
         val whole = desk(snapshotEvery = 0)
         whole.finish("A-100")
         val traceWhole = whole.trace("A-100")
-        val wholeChars = whole.shop.logSize().substringAfter("rows, ").substringBefore(" characters").toLong()
+        val wholeCase = stored(whole)
+        // Desks share one database and queue: a running desk could take the next case.
+        desks.remove(whole)
+        whole.close()
 
         val changes = desk(snapshotEvery = 10)
         changes.finish("D-400")
         assertEquals(traceWhole.replace("A-100", "D-400"), changes.trace("D-400"))
         assertEquals("refunded", changes.state("D-400")?.text("outcome"))
-        val allChars = changes.shop.logSize().substringAfter("rows, ").substringBefore(" characters").toLong()
-        assertTrue(allChars - wholeChars < wholeChars, "the second case, stored as changes, took less: $wholeChars, then $allChars")
+        val changesCase = stored(changes) - wholeCase
+        assertTrue(changesCase * 3 < wholeCase * 2, "the second case, stored as changes, took less than two thirds: $wholeCase, then $changesCase")
     }
 
     @Test
