@@ -161,15 +161,6 @@ public class Runner<S : AgentState>(
     settings: RunnerSettings<S> = RunnerSettings(),
 ) : AutoCloseable {
 
-    /** As the primary constructor, with the settings you want changed set in [settings]. */
-    public constructor(
-        graph: CompiledGraph<S>,
-        saver: EventLogCheckpointSaver<S>,
-        store: HistoryStore,
-        queue: RunQueue,
-        settings: RunnerSettings<S>.() -> Unit,
-    ) : this(graph, saver, store, queue, RunnerSettings<S>().apply(settings))
-
     /** Names this runner on the runs it holds. */
     public val owner: String = settings.owner ?: UUID.randomUUID().toString()
     private val concurrency = settings.concurrency

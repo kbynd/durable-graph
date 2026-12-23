@@ -325,16 +325,16 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 
 ### Settings
 
-Settings go in a block after the four required arguments. Every one has a default; a runner reads them once, when it is made, so a block (or a `RunnerSettings` object, passed as the fifth argument) can be reused for several runners.
+Settings are a `RunnerSettings` object, passed as the fifth argument. Every setting has a default; a runner reads them once, when it is made, so one object can be reused for several runners.
 
 ```kotlin
-val runner = Runner(app, saver, store, queue) {
-    concurrency = 8
-    lease = Duration.ofSeconds(60)
-}
+val settings = RunnerSettings<AgentState>()
+settings.concurrency = 8
+settings.lease = Duration.ofSeconds(60)
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
-**Watch for names that are also settings.** Inside the block, `timers` means the runner's setting, even if your class has a property of that name: `timers = timers` would then assign the setting to itself and change nothing, with no error. A local variable or parameter wins over the setting, so it is safe there. For a property, write `this@MyClass.timers`, or fill a `RunnerSettings` object under another name and pass it as the fifth argument.
+Set each one by naming the object (`settings.timers = timers`), not inside `apply { }`: there `timers = timers` would assign the setting to itself and change nothing, with no error.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -371,9 +371,9 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 By default a node that throws fails its run. A `RetryPolicy` tries again later:
 
 ```kotlin
-val runner = Runner(app, saver, store, queue) {
-    retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10)) { cause -> cause is IOException }
-}
+val settings = RunnerSettings<AgentState>()
+settings.retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10)) { cause -> cause is IOException }
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
 - This waits 10, 20, 40 and 80 seconds, to at most an hour (`max`), then fails the run. The last argument picks the errors worth retrying; it is given the innermost cause.
@@ -388,13 +388,13 @@ val runner = Runner(app, saver, store, queue) {
 **Different policies for different nodes.** Name them in `nodeRetry`. A node named there is retried by its own policy and **never by the global one**:
 
 ```kotlin
-val runner = Runner(app, saver, store, queue) {
-    retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10))
-    nodeRetry = mapOf(
-        "call-model" to RetryPolicy.exponential(maxAttempts = 8, first = Duration.ofSeconds(2)),
-        "charge-card" to RetryPolicy.NONE,   // a failure here is for a person to look at
-    )
-}
+val settings = RunnerSettings<AgentState>()
+settings.retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10))
+settings.nodeRetry = mapOf(
+    "call-model" to RetryPolicy.exponential(maxAttempts = 8, first = Duration.ofSeconds(2)),
+    "charge-card" to RetryPolicy.NONE,   // a failure here is for a person to look at
+)
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
 | A node that throws | Is retried by |
@@ -429,7 +429,9 @@ graph.addNode(
 )
 graph.addTracing()                                   // supplies the key
 
-val runner = Runner(app, saver, store, queue) { effects = mapOf("charge" to charge) }
+val settings = RunnerSettings<AgentState>()
+settings.effects = mapOf("charge" to charge)
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
 **You must choose both, and neither has a default.** A declaration without them does not compile. A destructive node is also **never retried by the global `retry`**, nor by `nodeRetry` (naming one there is refused).
@@ -531,12 +533,12 @@ runner.wake("order-42", mapOf("approved" to true))
 A timer ends a pause at a given time, such as a reminder or an approval that times out. The graph pauses as usual; the runner asks your `TimerPolicy` what to do:
 
 ```kotlin
-val runner = Runner(app, saver, store, queue) {
-    timers = TimerPolicy { node, state ->
-        if (node == "escalate") Timer(Instant.parse(state.value<String>("deadline").get()), mapOf("approved" to false))
-        else null   // wait for a signal
-    }
+val settings = RunnerSettings<AgentState>()
+settings.timers = TimerPolicy { node, state ->
+    if (node == "escalate") Timer(Instant.parse(state.value<String>("deadline").get()), mapOf("approved" to false))
+    else null   // wait for a signal
 }
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
 - It is given the node the run will go on to, and the state at the pause. Return a `Timer` with the time and an optional state update, or null.
@@ -576,7 +578,9 @@ The library reports what it does through `Telemetry`, an interface whose methods
 ```kotlin
 val telemetry = OpenTelemetryTelemetry(openTelemetry)       // from the otel module
 val store = PostgresHistoryStore(pool, telemetry = telemetry)
-val runner = Runner(app, saver, store, queue) { this.telemetry = telemetry }
+val settings = RunnerSettings<AgentState>()
+settings.telemetry = telemetry
+val runner = Runner(app, saver, store, queue, settings)
 ```
 
 Calls must be quick, and exceptions from them are ignored, so a broken exporter cannot fail a run. For another system than OpenTelemetry, implement `Telemetry`; the names and units are in `Metric`.
@@ -660,7 +664,9 @@ Events are never edited, but a **whole conversation can be erased**. The library
 val conversations = PostgresConversationRegistry(dataSource).apply { migrate() }
 
 // Graph runs
-val runner = Runner(app, saver, store, queue) { this.conversations = conversations }
+val settings = RunnerSettings<AgentState>()
+settings.conversations = conversations
+val runner = Runner(app, saver, store, queue, settings)
 runner.submit("chat-42", input, subject = Subject.anonymous("a-7f3c"))
 
 // ADK sessions: a known user with the session's user id, unless you say otherwise
