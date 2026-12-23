@@ -3,6 +3,7 @@ plugins {
     `java-library`
     `maven-publish`
     signing
+    id("org.jetbrains.kotlinx.binary-compatibility-validator") version "0.18.2"
 }
 
 allprojects {
@@ -35,6 +36,16 @@ kotlin {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// ---- Public API baseline ----------------------------------------------------
+//
+// `apiCheck` (part of `build`) fails when a published module's public API differs from the
+// `api/*.api` files; `./gradlew apiDump` rewrites them. A change to those files in a review
+// is the API change: read it as one. @InternalDurableApi declarations are left out.
+apiValidation {
+    ignoredProjects.addAll(listOf("testkit", "model-tests", "refund-desk", "langgraph4j", "adk", "postgres-saver"))
+    nonPublicMarkers.add("durable.InternalDurableApi")
 }
 
 // ---- Publishing -------------------------------------------------------------

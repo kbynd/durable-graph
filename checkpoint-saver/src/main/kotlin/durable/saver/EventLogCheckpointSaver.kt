@@ -52,13 +52,13 @@ public class Timer(public val at: Instant, public val update: Map<String, Any> =
 /** What a run's log says about a destructive node's work for one idempotency key. */
 @InternalDurableApi public sealed interface EffectState {
     /** Nothing was recorded: the work was never started. */
-    public object NotStarted : EffectState
+    @InternalDurableApi public object NotStarted : EffectState
 
     /** It was started and nothing says how it ended: it may or may not have happened. */
-    public object Unknown : EffectState
+    @InternalDurableApi public object Unknown : EffectState
 
     /** It happened, and the node returned [update]. */
-    public class Done(public val update: Map<String, Any>) : EffectState
+    @InternalDurableApi public class Done(public val update: Map<String, Any>) : EffectState
 }
 
 /** A destructive node's work whose outcome nobody has recorded. */

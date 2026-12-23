@@ -1,0 +1,20 @@
+public final class durable/adk/LogSessionService : com/google/adk/sessions/BaseSessionService {
+	public static final field UPDATE_ATTEMPTS I
+	public fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;Ljava/time/Clock;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;Ljava/time/Clock;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun appendEvent (Lcom/google/adk/sessions/Session;Lcom/google/adk/events/Event;)Lio/reactivex/rxjava3/core/Single;
+	public fun createSession (Ljava/lang/String;Ljava/lang/String;Ljava/util/concurrent/ConcurrentMap;Ljava/lang/String;)Lio/reactivex/rxjava3/core/Single;
+	public fun deleteSession (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/reactivex/rxjava3/core/Completable;
+	public fun getSession (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Optional;)Lio/reactivex/rxjava3/core/Maybe;
+	public fun listEvents (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/reactivex/rxjava3/core/Single;
+	public fun listSessions (Ljava/lang/String;Ljava/lang/String;)Lio/reactivex/rxjava3/core/Single;
+	public final fun updateUserState (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ljava/util/Map;
+	public final fun updateUserState (Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Ljava/util/Map;
+	public final fun userState (Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;
+}
+
+public final class durable/adk/RunOnceKt {
+	public static final fun runOnce (Lcom/google/adk/runner/Runner;Lcom/google/adk/sessions/BaseSessionService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/google/genai/types/Content;Lcom/google/adk/agents/RunConfig;)Lio/reactivex/rxjava3/core/Single;
+	public static synthetic fun runOnce$default (Lcom/google/adk/runner/Runner;Lcom/google/adk/sessions/BaseSessionService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/google/genai/types/Content;Lcom/google/adk/agents/RunConfig;ILjava/lang/Object;)Lio/reactivex/rxjava3/core/Single;
+}
+
