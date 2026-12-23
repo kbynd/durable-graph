@@ -12,10 +12,10 @@ import org.bsc.langgraph4j.state.AgentState
  * setting has a default, so set only what you need:
  *
  * ```kotlin
- * val runner = Runner(app, saver, store, queue) {
- *     concurrency = 8
- *     retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10))
- * }
+ * val settings = RunnerSettings<AgentState>()
+ * settings.concurrency = 8
+ * settings.retry = RetryPolicy.exponential(maxAttempts = 5, first = Duration.ofSeconds(10))
+ * val runner = Runner(app, saver, store, queue, settings)
  * ```
  *
  * A [Runner] reads the settings once, when it is made: changing this object afterwards does not

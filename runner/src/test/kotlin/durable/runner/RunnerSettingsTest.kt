@@ -69,12 +69,12 @@ class RunnerSettingsTest {
     }
 
     @Test
-    fun `the block form sets the same things as the object`() {
+    fun `a settings object given to the constructor is used`() {
         val saver = EventLogCheckpointSaver(store, serializer())
-        val r = Runner(chain(saver), saver, store, queue) {
-            owner = "blocky"
-            pollEvery = Duration.ofMillis(10)
-        }.also { made += it }
+        val r = Runner(
+            chain(saver), saver, store, queue,
+            RunnerSettings<AgentState>().also { it.owner = "blocky"; it.pollEvery = Duration.ofMillis(10) },
+        ).also { made += it }
         assertEquals("blocky", r.owner)
         assertEquals(RunStatus.DONE, r.finish("r"))
     }
