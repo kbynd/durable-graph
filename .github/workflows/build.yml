@@ -3,13 +3,24 @@ name: build
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, for the canary: a new LangGraph4j or ADK release can break us with no change here.
+    - cron: "0 6 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
 jobs:
+  # Compile, test, API baseline, and the stored-as-changes rerun (`check` includes deltaTest).
   build:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -18,3 +29,67 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew build
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports-build
+          path: "**/build/reports/tests/"
+
+  # Built for 17, which is what users get, but run on the newer LTS too.
+  jdk21:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew check -x apiCheck -PtestJdk=21
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports-jdk21
+          path: "**/build/reports/tests/"
+
+  # Newest LangGraph4j and ADK. Pinned in gradle.properties; override the versions to try
+  # the latest. A failure here is information, not a broken main: it tells us what to fix
+  # before users upgrade. Tests run on 21 because LangGraph4j 2.x and ADK 2.x need it (a 17 run
+  # fails with UnsupportedClassVersionError). Runs weekly and on request, never blocks a pull request.
+  canary:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            21
+            17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Find the latest releases
+        id: latest
+        run: |
+          latest() {
+            curl -fsS "https://repo1.maven.org/maven2/$1/maven-metadata.xml" \
+              | sed -n 's|.*<release>\(.*\)</release>.*|\1|p'
+          }
+          echo "langgraph4j=$(latest org/bsc/langgraph4j/langgraph4j-core)" >> "$GITHUB_OUTPUT"
+          echo "adk=$(latest com/google/adk/google-adk)" >> "$GITHUB_OUTPUT"
+      - name: Test against them
+        run: |
+          echo "LangGraph4j ${{ steps.latest.outputs.langgraph4j }}, ADK ${{ steps.latest.outputs.adk }}"
+          ./gradlew build -x apiCheck -PtestJdk=21 \
+            -Planggraph4jVersion=${{ steps.latest.outputs.langgraph4j }} \
+            -PadkVersion=${{ steps.latest.outputs.adk }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-reports-canary
+          path: "**/build/reports/tests/"
