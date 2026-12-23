@@ -24,6 +24,7 @@ import durable.postgres.PostgresRunQueue
 import durable.runner.EffectResolution
 import durable.runner.RetryPolicy
 import durable.runner.Runner
+import durable.runner.RunnerSettings
 import durable.runner.RunnerListener
 import durable.runner.SignalResult
 import durable.runner.TimerPolicy
@@ -92,17 +93,21 @@ class Desk(
         if (node == MANAGER) Timer(Instant.now() + managerHas) else null
     }
 
+    // The settings are named `s`, not set in a block: inside a block, `timers` would mean the
+    // runner's own setting and not this class's property of that name.
     val runner = Runner(
         graph, saver, store, queue,
-        lease = lease,
-        pollEvery = Duration.ofMillis(200),
-        listener = listener,
-        effects = mapOf("pay" to PAYMENT),
-        // The two checks run side by side and are retried together: naming one is enough.
-        nodeRetry = mapOf("check_fraud" to RetryPolicy.exponential(maxAttempts = 4, first = Duration.ofSeconds(1))),
-        timers = timers,
-        conversations = registry,
-        telemetry = telemetry,
+        RunnerSettings<AgentState>().also { s ->
+            s.lease = lease
+            s.pollEvery = Duration.ofMillis(200)
+            s.listener = listener
+            s.effects = mapOf("pay" to PAYMENT)
+            // The two checks run side by side and are retried together: naming one is enough.
+            s.nodeRetry = mapOf("check_fraud" to RetryPolicy.exponential(maxAttempts = 4, first = Duration.ofSeconds(1)))
+            s.timers = timers
+            s.conversations = registry
+            s.telemetry = telemetry
+        },
     )
 
     /**
