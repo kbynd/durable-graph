@@ -21,8 +21,14 @@ import org.bsc.langgraph4j.checkpoint.AbstractCheckpointSaver
 import org.bsc.langgraph4j.checkpoint.BaseCheckpointSaver
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import org.bsc.langgraph4j.serializer.StateSerializer
+import org.bsc.langgraph4j.serializer.std.StdStateSerializer
 import org.bsc.langgraph4j.state.AgentState
+import java.io.ByteArrayInputStream
+import java.io.InvalidClassException
+import java.io.ObjectInputFilter
+import java.io.ObjectInputStream
 import java.time.Instant
+import java.util.Base64
 import java.util.LinkedList
 import java.util.Optional
 import java.util.concurrent.CompletableFuture
@@ -146,9 +152,49 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * checkpoint format cp2"): upgrade every process before turning it on.
      */
     private val snapshotEvery: Int = 0,
+    /**
+     * The classes a saved state may contain besides the ones this library and the JDK's plain
+     * value types need (strings, numbers, collections, `java.time`, trace steps). Patterns as in
+     * the JDK's serialization filters: an exact name (`com.acme.Order`), a package
+     * (`com.acme.refunds.*`) or a package with everything below it (`com.acme.**`). Anything
+     * else in a stored state is refused when it is read, with an error, and is never created.
+     *
+     * **The log is trusted input.** Whoever can append to it chooses what is created when a run
+     * resumes: with Java serialization, a class with a harmful `readObject` somewhere on the
+     * classpath is enough. List what your states hold and no more. `"**"` allows everything,
+     * and so is the same as no protection. Only the default serializer (LangGraph4j's
+     * `ObjectStreamStateSerializer`, which is Java serialization) is filtered: a serializer that
+     * is not built on it is used as it is.
+     */
+    allowedStateClasses: List<String> = emptyList(),
 ) : AbstractCheckpointSaver() {
     init {
         require(snapshotEvery >= 0) { "snapshotEvery cannot be negative" }
+    }
+
+    private val stateFilter: ObjectInputFilter? =
+        if (serializer is StdStateSerializer<*>) stateFilter(allowedStateClasses) else null
+
+    /** A state or an update as stored, through the filter where there is one. */
+    private fun decode(data: String): S {
+        val filter = stateFilter ?: return serializer.readDataFromString(data)
+        @Suppress("UNCHECKED_CAST")
+        val std = serializer as StdStateSerializer<S>
+        var refused: String? = null
+        return try {
+            ObjectInputStream(ByteArrayInputStream(Base64.getDecoder().decode(data))).use { input ->
+                input.objectInputFilter = ObjectInputFilter { info ->
+                    filter.checkInput(info).also { if (it == ObjectInputFilter.Status.REJECTED) refused = refused ?: info.serialClass()?.name }
+                }
+                std.read(input)
+            }
+        } catch (e: InvalidClassException) {
+            val name = refused ?: throw e
+            throw InvalidClassException(
+                "$name is not an allowed state class: add it to allowedStateClasses if your graph's state holds it, " +
+                    "or the log has been written by someone else",
+            ).apply { initCause(e) }
+        }
     }
 
 
@@ -311,7 +357,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         store.append(runId, at.nextSeq, listOf(signal, wake(checkpointId, update)))
     }
 
-    private fun read(data: String): Map<String, Any> = serializer.readDataFromString(data).data()
+    private fun read(data: String): Map<String, Any> = decode(data).data()
 
     @Synchronized
     private fun run(runId: String): Run = runs.getOrPut(runId) {
@@ -873,7 +919,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
 
     private fun state(runId: String, seq: Long, data: Lazy<String>, build: (Map<String, Any>) -> Map<String, Any>) = LazyState {
         try {
-            build(serializer.readDataFromString(data.value).data())
+            build(decode(data.value).data())
         } catch (e: Exception) {
             throw IllegalStateException("run $runId #$seq: cannot read the saved state", e)
         }
@@ -906,4 +952,20 @@ public class EventLogCheckpointSaver<S : AgentState>(
         /** Enough for a checkpoint's header lines unless node names are very long. */
         const val HEAD_LENGTH = 300
     }
+}
+
+/** What a state may hold without being listed: plain values, and this library's own types. */
+private val BUILT_IN_STATE_CLASSES = listOf(
+    "java.lang.*", "java.math.*", "java.time.*", "java.util.*", "java.util.concurrent.ConcurrentHashMap",
+    "kotlin.collections.*", "durable.trace.TraceStep",
+)
+
+/** Allows [BUILT_IN_STATE_CLASSES] and [allowed], and refuses every other class. */
+private fun stateFilter(allowed: List<String>): ObjectInputFilter {
+    allowed.forEach {
+        require(it.isNotBlank() && it.none { c -> c == ';' || c == '=' || c.isWhitespace() } && !it.startsWith("!")) {
+            "allowedStateClasses: \"$it\" is not a class name or pattern such as com.acme.* or com.acme.**"
+        }
+    }
+    return ObjectInputFilter.Config.createFilter((BUILT_IN_STATE_CLASSES + allowed + "!*").joinToString(";"))
 }

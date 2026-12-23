@@ -198,7 +198,7 @@ graph.addNode("send", tracedWithKey<AgentState>("send", edges) { state, key -> e
 - Failures inside edge conditions are not traced.
 - Nodes or edges added after `addTracing()` are not traced until you call it again.
 - Streaming nodes have not been tested.
-- With the default serialiser, everything in graph state must be `Serializable`.
+- With the default serialiser, everything in graph state must be `Serializable`, and a class of your own must be listed in the saver's `allowedStateClasses` ([Trusting the log](#trusting-the-log)).
 - `addTracing()` replaces the graph's nodes through `StateGraph.reduce`, which is not designed for that. Test again before upgrading LangGraph4j.
 
 ## Durable resume
@@ -229,6 +229,25 @@ app.invoke(GraphInput.args(emptyMap()), config)
 - `migrate()` is safe to call at every start. The database encoding must be UTF8.
 - Events are never edited. A finished run's history stays in the database until you [erase it](#deleting-user-data).
 - Pass the store a pooled `DataSource`: it opens a connection for each operation.
+
+### Trusting the log
+
+With the default serializer, state is stored as Java serialization and **whoever can append to the log chooses what is created when a run resumes**: a class with a harmful `readObject` anywhere on your classpath is enough. A database credential, a SQL injection in another application on the same database, or a restored backup that was tampered with is then a way to run code in your workers.
+
+The saver therefore reads state through an allow-list and refuses everything else. Plain values need no listing: strings, numbers, booleans, collections, `java.time`, `BigDecimal`, arrays of them, and the library's trace steps. A class of your own in state is listed:
+
+```kotlin
+val saver = EventLogCheckpointSaver(
+    store, serializer,
+    allowedStateClasses = listOf("com.acme.refunds.Receipt", "com.acme.model.*"),   // a class, a package, or "com.acme.**" for everything below it
+)
+```
+
+- A refused class fails the read with `com.acme.Foo is not an allowed state class`, naming it. Add it only if your graph really puts it in state.
+- Prefer exact names and small packages. `"**"` allows everything, which is the same as having no filter.
+- The filter only covers LangGraph4j's `ObjectStreamStateSerializer`. A serializer that is not built on it is used as it is, and is yours to make safe.
+- This does not protect against someone who can already run code, nor a library whose own allowed classes are gadgets. Keep the log's write access narrow all the same: give workers a role that can insert but not update or delete, and do not share the database with code that builds SQL from user input.
+- A state that is too large or too deep is not limited here.
 
 ### Skipping work that already finished
 

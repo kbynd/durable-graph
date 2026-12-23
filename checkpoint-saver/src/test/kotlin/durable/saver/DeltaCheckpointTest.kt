@@ -40,7 +40,7 @@ class DeltaCheckpointTest {
     }
 
     private fun readAll(store: InMemoryHistoryStore, snapshotEvery: Int = 0): List<Map<String, Any>> =
-        EventLogCheckpointSaver(store, serializer(), snapshotEvery = snapshotEvery).list(config("r")).map { HashMap(it.state()) }
+        EventLogCheckpointSaver(store, serializer(), snapshotEvery = snapshotEvery, allowedStateClasses = testStateClasses).list(config("r")).map { HashMap(it.state()) }
 
     private fun payloadChars(store: InMemoryHistoryStore) =
         store.read("r").filter { it.kind == Kind.CHECKPOINT_SAVED }.sumOf { it.payload!!.length }

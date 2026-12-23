@@ -35,8 +35,11 @@ fun config(runId: String): RunnableConfig = RunnableConfig.builder().threadId(ru
 /** Set by the `deltaTest` task, which runs the same tests with checkpoints stored as changes. */
 val snapshotEvery: Int = System.getProperty("durable.snapshotEvery")?.toInt() ?: 0
 
+/** The classes these tests put in state. [Tripwire] is deliberately not one. */
+val testStateClasses = listOf("durable.saver.Counted", "durable.saver.Hit", "durable.saver.Sloppy")
+
 fun saver(store: HistoryStore, subgraphs: Map<String, SubgraphStart> = emptyMap()) =
-    EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery)
+    EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery, testStateClasses)
 
 fun graph() = StateGraph<AgentState>(channels, serializer())
 
