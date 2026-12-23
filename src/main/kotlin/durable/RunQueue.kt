@@ -13,27 +13,68 @@ public enum class RunStatus {
     CANCELLED,
 }
 
-public data class RunInfo(
-    val runId: String,
-    val status: RunStatus,
+public class RunInfo(
+    public val runId: String,
+    public val status: RunStatus,
     /** Who has the run, while it is [RunStatus.RUNNING]. */
-    val owner: String?,
+    public val owner: String?,
     /** How many times the run has been claimed. */
-    val epoch: Long,
+    public val epoch: Long,
     /** Claims since a worker last finished with the run, not counting runs handed back. */
-    val attempts: Int,
-    val error: String?,
-)
+    public val attempts: Int,
+    public val error: String?,
+) {
+    override fun equals(other: Any?): Boolean = other is RunInfo &&
+        runId == other.runId &&
+        status == other.status &&
+        owner == other.owner &&
+        epoch == other.epoch &&
+        attempts == other.attempts &&
+        error == other.error
+
+    override fun hashCode(): Int = java.util.Objects.hash(runId, status, owner, epoch, attempts, error)
+
+    override fun toString(): String = "RunInfo(runId=$runId, status=$status, owner=$owner, epoch=$epoch, attempts=$attempts, error=$error)"
+
+    /** A copy with some fields changed. */
+    internal fun copy(
+        runId: String = this.runId,
+        status: RunStatus = this.status,
+        owner: String? = this.owner,
+        epoch: Long = this.epoch,
+        attempts: Int = this.attempts,
+        error: String? = this.error,
+    ): RunInfo = RunInfo(runId, status, owner, epoch, attempts, error)
+}
 
 /**
  * One worker's hold on a run. [epoch] grows with every claim, so a later holder has a higher one.
  * [dueForMillis] is how long the run was due before it was claimed, by the queue's clock: a delay
  * the run was held back for on purpose is not part of it.
  */
-public data class Lease(val runId: String, val owner: String, val epoch: Long, val attempt: Int, val dueForMillis: Long = 0)
+public class Lease(public val runId: String, public val owner: String, public val epoch: Long, public val attempt: Int, public val dueForMillis: Long = 0) {
+    override fun equals(other: Any?): Boolean = other is Lease &&
+        runId == other.runId &&
+        owner == other.owner &&
+        epoch == other.epoch &&
+        attempt == other.attempt &&
+        dueForMillis == other.dueForMillis
+
+    override fun hashCode(): Int = java.util.Objects.hash(runId, owner, epoch, attempt, dueForMillis)
+
+    override fun toString(): String = "Lease(runId=$runId, owner=$owner, epoch=$epoch, attempt=$attempt, dueForMillis=$dueForMillis)"
+}
 
 /** Runs that are due and not claimed, and how long the one waiting longest has been due. */
-public data class Backlog(val due: Int, val oldestDueForMillis: Long)
+public class Backlog(public val due: Int, public val oldestDueForMillis: Long) {
+    override fun equals(other: Any?): Boolean = other is Backlog &&
+        due == other.due &&
+        oldestDueForMillis == other.oldestDueForMillis
+
+    override fun hashCode(): Int = java.util.Objects.hash(due, oldestDueForMillis)
+
+    override fun toString(): String = "Backlog(due=$due, oldestDueForMillis=$oldestDueForMillis)"
+}
 
 /**
  * Which runs need a worker, and who has them. Unlike the event log this changes

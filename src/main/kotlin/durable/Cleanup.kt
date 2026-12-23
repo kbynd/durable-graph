@@ -9,27 +9,55 @@ import java.time.Instant
  * which is the default: nothing is erased by age unless a period is set. A period
  * applies to conversations that were recorded before it was set, too.
  */
-public data class Retention(
-    val anonymous: Duration? = null,
-    val known: Duration? = null,
+public class Retention(
+    public val anonymous: Duration? = null,
+    public val known: Duration? = null,
     /** Whether a run paused until someone wakes it may be erased. */
-    val includeWaiting: Boolean = false,
+    public val includeWaiting: Boolean = false,
 ) {
     init {
         require(listOfNotNull(anonymous, known).none { it.isNegative }) { "a retention period cannot be negative" }
     }
+
+    /** The same, with another period for anonymous conversations. */
+    public fun withAnonymous(period: Duration?): Retention = Retention(period, known, includeWaiting)
+
+    /** The same, with another period for known subjects' conversations. */
+    public fun withKnown(period: Duration?): Retention = Retention(anonymous, period, includeWaiting)
+
+    /** The same, with [includeWaiting] set. */
+    public fun withIncludeWaiting(include: Boolean): Retention = Retention(anonymous, known, include)
+
+    override fun equals(other: Any?): Boolean = other is Retention &&
+        anonymous == other.anonymous &&
+        known == other.known &&
+        includeWaiting == other.includeWaiting
+
+    override fun hashCode(): Int = java.util.Objects.hash(anonymous, known, includeWaiting)
+
+    override fun toString(): String = "Retention(anonymous=$anonymous, known=$known, includeWaiting=$includeWaiting)"
 }
 
 /** What one [Cleanup.run] did. */
-public data class CleanupReport(
-    val erased: Int,
+public class CleanupReport(
+    public val erased: Int,
     /** Quiet long enough by the registry, but still in use, so kept. */
-    val kept: Int,
+    public val kept: Int,
     /** Could not be dealt with; a later run tries again. */
-    val failures: Map<String, Exception>,
+    public val failures: Map<String, Exception>,
     /** The batch was full: there may be more to do now. */
-    val more: Boolean,
-)
+    public val more: Boolean,
+) {
+    override fun equals(other: Any?): Boolean = other is CleanupReport &&
+        erased == other.erased &&
+        kept == other.kept &&
+        failures == other.failures &&
+        more == other.more
+
+    override fun hashCode(): Int = java.util.Objects.hash(erased, kept, failures, more)
+
+    override fun toString(): String = "CleanupReport(erased=$erased, kept=$kept, failures=$failures, more=$more)"
+}
 
 /**
  * Told of each conversation that [Cleanup] erased, so that what the application keeps about

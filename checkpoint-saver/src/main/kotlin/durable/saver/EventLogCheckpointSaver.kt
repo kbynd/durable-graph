@@ -64,7 +64,15 @@ public class Timer(public val at: Instant, public val update: Map<String, Any> =
 }
 
 /** A destructive node's work whose outcome nobody has recorded. */
-public data class UnresolvedEffect(val node: String, val key: String)
+public class UnresolvedEffect(public val node: String, public val key: String) {
+    override fun equals(other: Any?): Boolean = other is UnresolvedEffect &&
+        node == other.node &&
+        key == other.key
+
+    override fun hashCode(): Int = java.util.Objects.hash(node, key)
+
+    override fun toString(): String = "UnresolvedEffect(node=$node, key=$key)"
+}
 
 /** What [EventLogCheckpointSaver.recordCancel] found. */
 @InternalDurableApi public enum class CancelRecord {

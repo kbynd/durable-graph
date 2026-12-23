@@ -214,7 +214,7 @@ abstract class CleanupContract {
         assertNull(b.queue.get("CANCELLED"))
 
         later(1)
-        assertEquals(1, cleanup(thirtyDays.copy(includeWaiting = true)).run().erased)
+        assertEquals(1, cleanup(thirtyDays.withIncludeWaiting(true)).run().erased)
         assertNull(b.queue.get("WAITING"))
         assertEquals(setOf("RUNNING", "SLEEPING", "RUNNABLE"), kept())
     }
@@ -242,7 +242,7 @@ abstract class CleanupContract {
         assertEquals(8, kept().size)
         // Waiting runs no longer count once they may be erased themselves.
         later(1)
-        assertEquals(2, cleanup(thirtyDays.copy(includeWaiting = true)).run().erased)
+        assertEquals(2, cleanup(thirtyDays.withIncludeWaiting(true)).run().erased)
         assertFalse("session-WAITING" in kept())
         assertTrue("session-SLEEPING" in kept())
     }

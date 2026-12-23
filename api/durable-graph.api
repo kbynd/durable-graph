@@ -26,27 +26,19 @@ public final class durable/ArchivePolicy {
 	public fun <init> ()V
 	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;Z)V
 	public synthetic fun <init> (Ljava/time/Duration;Ljava/time/Duration;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public final fun component1 ()Ljava/time/Duration;
-	public final fun component2 ()Ljava/time/Duration;
-	public final fun component3 ()Z
-	public final fun copy (Ljava/time/Duration;Ljava/time/Duration;Z)Ldurable/ArchivePolicy;
-	public static synthetic fun copy$default (Ldurable/ArchivePolicy;Ljava/time/Duration;Ljava/time/Duration;ZILjava/lang/Object;)Ldurable/ArchivePolicy;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAnonymous ()Ljava/time/Duration;
 	public final fun getIncludeWaiting ()Z
 	public final fun getKnown ()Ljava/time/Duration;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+	public final fun withAnonymous (Ljava/time/Duration;)Ldurable/ArchivePolicy;
+	public final fun withIncludeWaiting (Z)Ldurable/ArchivePolicy;
+	public final fun withKnown (Ljava/time/Duration;)Ldurable/ArchivePolicy;
 }
 
 public final class durable/ArchiveReport {
 	public fun <init> (IILjava/util/Map;Z)V
-	public final fun component1 ()I
-	public final fun component2 ()I
-	public final fun component3 ()Ljava/util/Map;
-	public final fun component4 ()Z
-	public final fun copy (IILjava/util/Map;Z)Ldurable/ArchiveReport;
-	public static synthetic fun copy$default (Ldurable/ArchiveReport;IILjava/util/Map;ZILjava/lang/Object;)Ldurable/ArchiveReport;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getArchived ()I
 	public final fun getFailures ()Ljava/util/Map;
@@ -83,10 +75,6 @@ public final class durable/ArchivingStore : durable/ErasableStore, durable/HeadR
 
 public final class durable/Backlog {
 	public fun <init> (IJ)V
-	public final fun component1 ()I
-	public final fun component2 ()J
-	public final fun copy (IJ)Ldurable/Backlog;
-	public static synthetic fun copy$default (Ldurable/Backlog;IJILjava/lang/Object;)Ldurable/Backlog;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getDue ()I
 	public final fun getOldestDueForMillis ()J
@@ -101,10 +89,6 @@ public final class durable/BlobCorruptException : java/lang/RuntimeException {
 
 public final class durable/BlobInfo {
 	public fun <init> (Ljava/lang/String;J)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()J
-	public final fun copy (Ljava/lang/String;J)Ldurable/BlobInfo;
-	public static synthetic fun copy$default (Ldurable/BlobInfo;Ljava/lang/String;JILjava/lang/Object;)Ldurable/BlobInfo;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getKey ()Ljava/lang/String;
 	public final fun getModifiedMillis ()J
@@ -152,12 +136,6 @@ public final class durable/Cleanup {
 
 public final class durable/CleanupReport {
 	public fun <init> (IILjava/util/Map;Z)V
-	public final fun component1 ()I
-	public final fun component2 ()I
-	public final fun component3 ()Ljava/util/Map;
-	public final fun component4 ()Z
-	public final fun copy (IILjava/util/Map;Z)Ldurable/CleanupReport;
-	public static synthetic fun copy$default (Ldurable/CleanupReport;IILjava/util/Map;ZILjava/lang/Object;)Ldurable/CleanupReport;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getErased ()I
 	public final fun getFailures ()Ljava/util/Map;
@@ -174,14 +152,6 @@ public class durable/ConcurrencyException : java/lang/RuntimeException {
 public final class durable/Conversation {
 	public fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;)V
 	public synthetic fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()Ldurable/Subject;
-	public final fun component3 ()Ljava/time/Instant;
-	public final fun component4 ()Ljava/time/Instant;
-	public final fun component5 ()Z
-	public final fun component6 ()Ljava/time/Instant;
-	public final fun copy (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;)Ldurable/Conversation;
-	public static synthetic fun copy$default (Ldurable/Conversation;Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;ILjava/lang/Object;)Ldurable/Conversation;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getArchivedAt ()Ljava/time/Instant;
 	public final fun getLastActiveAt ()Ljava/time/Instant;
@@ -353,13 +323,6 @@ public final class durable/Kind : java/lang/Enum {
 public final class durable/Lease {
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;JIJ)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JIJILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()Ljava/lang/String;
-	public final fun component3 ()J
-	public final fun component4 ()I
-	public final fun component5 ()J
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;JIJ)Ldurable/Lease;
-	public static synthetic fun copy$default (Ldurable/Lease;Ljava/lang/String;Ljava/lang/String;JIJILjava/lang/Object;)Ldurable/Lease;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAttempt ()I
 	public final fun getDueForMillis ()J
@@ -426,17 +389,15 @@ public final class durable/Retention {
 	public fun <init> ()V
 	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;Z)V
 	public synthetic fun <init> (Ljava/time/Duration;Ljava/time/Duration;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public final fun component1 ()Ljava/time/Duration;
-	public final fun component2 ()Ljava/time/Duration;
-	public final fun component3 ()Z
-	public final fun copy (Ljava/time/Duration;Ljava/time/Duration;Z)Ldurable/Retention;
-	public static synthetic fun copy$default (Ldurable/Retention;Ljava/time/Duration;Ljava/time/Duration;ZILjava/lang/Object;)Ldurable/Retention;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAnonymous ()Ljava/time/Duration;
 	public final fun getIncludeWaiting ()Z
 	public final fun getKnown ()Ljava/time/Duration;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+	public final fun withAnonymous (Ljava/time/Duration;)Ldurable/Retention;
+	public final fun withIncludeWaiting (Z)Ldurable/Retention;
+	public final fun withKnown (Ljava/time/Duration;)Ldurable/Retention;
 }
 
 public abstract interface class durable/RunCatalog {
@@ -445,14 +406,6 @@ public abstract interface class durable/RunCatalog {
 
 public final class durable/RunInfo {
 	public fun <init> (Ljava/lang/String;Ldurable/RunStatus;Ljava/lang/String;JILjava/lang/String;)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()Ldurable/RunStatus;
-	public final fun component3 ()Ljava/lang/String;
-	public final fun component4 ()J
-	public final fun component5 ()I
-	public final fun component6 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ldurable/RunStatus;Ljava/lang/String;JILjava/lang/String;)Ldurable/RunInfo;
-	public static synthetic fun copy$default (Ldurable/RunInfo;Ljava/lang/String;Ldurable/RunStatus;Ljava/lang/String;JILjava/lang/String;ILjava/lang/Object;)Ldurable/RunInfo;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAttempts ()I
 	public final fun getEpoch ()J
@@ -572,17 +525,6 @@ public final class durable/Telemetry$DefaultImpls {
 
 public final class durable/WorkflowEvent {
 	public fun <init> (Ljava/lang/String;JLdurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ZIJ)V
-	public final fun component1 ()Ljava/lang/String;
-	public final fun component2 ()J
-	public final fun component3 ()Ldurable/Kind;
-	public final fun component4 ()Ljava/lang/String;
-	public final fun component5 ()Ljava/util/List;
-	public final fun component6 ()Ljava/lang/String;
-	public final fun component7 ()Z
-	public final fun component8 ()I
-	public final fun component9 ()J
-	public final fun copy (Ljava/lang/String;JLdurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ZIJ)Ldurable/WorkflowEvent;
-	public static synthetic fun copy$default (Ldurable/WorkflowEvent;Ljava/lang/String;JLdurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ZIJILjava/lang/Object;)Ldurable/WorkflowEvent;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getConversational ()Z
 	public final fun getKind ()Ldurable/Kind;

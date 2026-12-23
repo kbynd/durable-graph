@@ -22,15 +22,37 @@ public data class Subject(val kind: SubjectKind, val id: String) {
  * the subject's conversations, such as an ADK user's state. [lastActiveAt] is
  * when it was last known to be in use: the log itself may have newer events.
  */
-public data class Conversation(
-    val logId: String,
-    val subject: Subject,
-    val startedAt: Instant,
-    val lastActiveAt: Instant,
-    val shared: Boolean = false,
+public class Conversation(
+    public val logId: String,
+    public val subject: Subject,
+    public val startedAt: Instant,
+    public val lastActiveAt: Instant,
+    public val shared: Boolean = false,
     /** When its log was moved to the archive, or null. See [Archiver]. */
-    val archivedAt: Instant? = null,
-)
+    public val archivedAt: Instant? = null,
+) {
+    override fun equals(other: Any?): Boolean = other is Conversation &&
+        logId == other.logId &&
+        subject == other.subject &&
+        startedAt == other.startedAt &&
+        lastActiveAt == other.lastActiveAt &&
+        shared == other.shared &&
+        archivedAt == other.archivedAt
+
+    override fun hashCode(): Int = java.util.Objects.hash(logId, subject, startedAt, lastActiveAt, shared, archivedAt)
+
+    override fun toString(): String = "Conversation(logId=$logId, subject=$subject, startedAt=$startedAt, lastActiveAt=$lastActiveAt, shared=$shared, archivedAt=$archivedAt)"
+
+    /** A copy with some fields changed. */
+    internal fun copy(
+        logId: String = this.logId,
+        subject: Subject = this.subject,
+        startedAt: Instant = this.startedAt,
+        lastActiveAt: Instant = this.lastActiveAt,
+        shared: Boolean = this.shared,
+        archivedAt: Instant? = this.archivedAt,
+    ): Conversation = Conversation(logId, subject, startedAt, lastActiveAt, shared, archivedAt)
+}
 
 /**
  * Who each conversation belongs to, so that a person's data can be found and

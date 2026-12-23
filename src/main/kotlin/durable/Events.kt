@@ -68,14 +68,42 @@ public data class NewEvent(
 )
 
 /** What a store returns. Append-only and immutable once written. */
-public data class WorkflowEvent(
-    val runId: String,
-    val seq: Long,
-    val kind: Kind,
-    val node: String?,
-    val parents: List<Long>,
-    val payload: String?,
-    val conversational: Boolean,
-    val schemaVersion: Int,
-    val tsMillis: Long,
-)
+public class WorkflowEvent(
+    public val runId: String,
+    public val seq: Long,
+    public val kind: Kind,
+    public val node: String?,
+    public val parents: List<Long>,
+    public val payload: String?,
+    public val conversational: Boolean,
+    public val schemaVersion: Int,
+    public val tsMillis: Long,
+) {
+    override fun equals(other: Any?): Boolean = other is WorkflowEvent &&
+        runId == other.runId &&
+        seq == other.seq &&
+        kind == other.kind &&
+        node == other.node &&
+        parents == other.parents &&
+        payload == other.payload &&
+        conversational == other.conversational &&
+        schemaVersion == other.schemaVersion &&
+        tsMillis == other.tsMillis
+
+    override fun hashCode(): Int = java.util.Objects.hash(runId, seq, kind, node, parents, payload, conversational, schemaVersion, tsMillis)
+
+    override fun toString(): String = "WorkflowEvent(runId=$runId, seq=$seq, kind=$kind, node=$node, parents=$parents, payload=$payload, conversational=$conversational, schemaVersion=$schemaVersion, tsMillis=$tsMillis)"
+
+    /** For this library's own modules: a copy with some fields changed. */
+    @InternalDurableApi public fun copy(
+        runId: String = this.runId,
+        seq: Long = this.seq,
+        kind: Kind = this.kind,
+        node: String? = this.node,
+        parents: List<Long> = this.parents,
+        payload: String? = this.payload,
+        conversational: Boolean = this.conversational,
+        schemaVersion: Int = this.schemaVersion,
+        tsMillis: Long = this.tsMillis,
+    ): WorkflowEvent = WorkflowEvent(runId, seq, kind, node, parents, payload, conversational, schemaVersion, tsMillis)
+}
