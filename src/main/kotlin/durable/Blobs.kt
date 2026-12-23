@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.stream.Collectors
 
 /** One stored blob: its key and when it was last written. */
-data class BlobInfo(val key: String, val modifiedMillis: Long)
+public data class BlobInfo(val key: String, val modifiedMillis: Long)
 
 /**
  * Somewhere to keep large payloads, such as S3, a shared disk or a database's
@@ -22,22 +22,22 @@ data class BlobInfo(val key: String, val modifiedMillis: Long)
  * Keys are made by [BlobOffloadingStore]: only the characters `0-9`, `a-f`, `-`
  * and `/`, in segments. An implementation may refuse others.
  */
-interface BlobStore {
+public interface BlobStore {
     /** Stores [bytes] under [key], replacing what was there. Durable once it returns. */
-    fun put(key: String, bytes: ByteArray)
+    public fun put(key: String, bytes: ByteArray)
 
     /** What [key] holds, or null if nothing does. */
-    fun get(key: String): ByteArray?
+    public fun get(key: String): ByteArray?
 
     /** Removes [key]. Does nothing if there is none. */
-    fun delete(key: String)
+    public fun delete(key: String)
 
     /** Every blob whose key starts with [prefix], in any order. */
-    fun list(prefix: String): List<BlobInfo>
+    public fun list(prefix: String): List<BlobInfo>
 }
 
 /** For tests and single-process use. */
-class InMemoryBlobStore(private val clock: () -> Long = System::currentTimeMillis) : BlobStore {
+public class InMemoryBlobStore(private val clock: () -> Long = System::currentTimeMillis) : BlobStore {
     private class Blob(val bytes: ByteArray, val modifiedMillis: Long)
 
     private val blobs = ConcurrentHashMap<String, Blob>()
@@ -61,7 +61,7 @@ class InMemoryBlobStore(private val clock: () -> Long = System::currentTimeMilli
  * the store must see, such as a network disk. A blob is written to a temporary
  * file, flushed and then renamed, so a reader sees all of it or none.
  */
-class FileBlobStore(directory: Path) : BlobStore {
+public class FileBlobStore(directory: Path) : BlobStore {
     private val root: Path = directory.toAbsolutePath().normalize().also { Files.createDirectories(it) }
 
     private fun path(key: String): Path {

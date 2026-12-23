@@ -7,7 +7,7 @@ import org.bsc.langgraph4j.state.AgentState
 import java.util.concurrent.CompletableFuture
 
 /** The state key [loadUserContext] writes to unless told another. */
-const val USER_CONTEXT_KEY = "userContext"
+public const val USER_CONTEXT_KEY: String = "userContext"
 
 /**
  * A node that copies a user's long-term context, the user state of
@@ -22,7 +22,7 @@ const val USER_CONTEXT_KEY = "userContext"
  * their subject. Add [key] to the schema only if it needs a reducer other than
  * replacement.
  */
-fun <S : AgentState> loadUserContext(
+public fun <S : AgentState> loadUserContext(
     sessions: LogSessionService,
     appName: String,
     key: String = USER_CONTEXT_KEY,
@@ -43,7 +43,7 @@ fun <S : AgentState> loadUserContext(
  * builds on the old one, such as a counter, call
  * [LogSessionService.updateUserState] yourself and make it safe to repeat.
  */
-fun <S : AgentState> saveUserContext(
+public fun <S : AgentState> saveUserContext(
     sessions: LogSessionService,
     appName: String,
     userId: (S, RunnableConfig) -> String?,

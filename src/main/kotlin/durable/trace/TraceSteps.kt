@@ -9,7 +9,7 @@ import java.io.Serializable
  * distinct ids and parallel branches can be computed independently from the same
  * state snapshot without agreeing on a shared counter.
  */
-data class TraceStep(
+public data class TraceStep(
     val id: String,
     val stage: String,
     /** Ids of the steps that led to this one. */
@@ -21,9 +21,9 @@ data class TraceStep(
 ) : Serializable // graph state is checkpointed, by default with Java serialization
 
 /** Thrown by a traced node on failure: the state update is lost, so carry the step with the exception. */
-class TracedFailure(val step: TraceStep, cause: Throwable) : RuntimeException(step.note, cause)
+public class TracedFailure(public val step: TraceStep, cause: Throwable) : RuntimeException(step.note, cause)
 
-object TraceSteps {
+public object TraceSteps {
     /**
      * The step a node should append, given [preds] from the static graph and the
      * steps already in state. Pure, so parallel branches read the same snapshot
@@ -34,7 +34,7 @@ object TraceSteps {
      * route or loop. It relies on every node being traced: an untraced node
      * leaves the step before it looking unfollowed.
      */
-    fun next(
+    public fun next(
         stage: String,
         preds: List<String>,
         existing: List<TraceStep>,
@@ -57,11 +57,11 @@ object TraceSteps {
      *
      * Slashes in [stepId] are escaped, so the last slash always separates the two.
      */
-    fun idempotencyKey(runId: String, stepId: String): String =
+    public fun idempotencyKey(runId: String, stepId: String): String =
         "$runId/${stepId.replace("%", "%25").replace("/", "%2F")}"
 
     /** [id] and everything that led to it, oldest first. Parents that were trimmed are skipped. */
-    fun ancestors(steps: List<TraceStep>, id: String): List<TraceStep> {
+    public fun ancestors(steps: List<TraceStep>, id: String): List<TraceStep> {
         val byId = steps.associateBy { it.id }
         val seen = linkedSetOf<String>()
         val stack = ArrayDeque(listOf(id))
@@ -74,7 +74,7 @@ object TraceSteps {
         return seen.mapNotNull { byId[it] }.sortedBy { order.getValue(it.id) }
     }
 
-    fun render(steps: List<TraceStep>, id: String): String = ancestors(steps, id).joinToString("\n") { s ->
+    public fun render(steps: List<TraceStep>, id: String): String = ancestors(steps, id).joinToString("\n") { s ->
         val from = if (s.parents.isEmpty()) "" else "  <- " + s.parents.joinToString(", ")
         val status = if (s.ok) "" else "  FAILED${s.note?.let { ": $it" }.orEmpty()}"
         "${s.id}$from$status"
@@ -88,7 +88,7 @@ object TraceSteps {
      * newest other steps. When it trims, it first marks the steps that have been
      * [TraceStep.followed], so dropping their followers does not lose that fact.
      */
-    fun cap(steps: List<TraceStep>, max: Int): List<TraceStep> {
+    public fun cap(steps: List<TraceStep>, max: Int): List<TraceStep> {
         if (steps.size <= max) return steps
         val latest = steps.indices.groupBy { steps[it].stage }.values.map { it.last() }.toSet()
         val room = (max - latest.size).coerceAtLeast(0)

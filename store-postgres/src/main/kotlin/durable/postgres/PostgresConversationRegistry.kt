@@ -12,10 +12,10 @@ import java.time.Instant
 import javax.sql.DataSource
 
 /** Postgres-backed [ConversationRegistry]. Call [migrate] before first use. */
-class PostgresConversationRegistry(private val ds: DataSource) : ConversationRegistry {
+public class PostgresConversationRegistry(private val ds: DataSource) : ConversationRegistry {
 
     /** Creates or upgrades the tables, the event log's too. Safe to call at every start. */
-    fun migrate() {
+    public fun migrate() {
         PostgresSchema.migrate(ds)
     }
 

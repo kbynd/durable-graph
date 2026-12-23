@@ -1,9 +1,9 @@
 package durable
 
 /** Bump when the stored shape of [WorkflowEvent] changes; every event carries it. */
-const val SCHEMA_VERSION = 1
+@InternalDurableApi public const val SCHEMA_VERSION: Int = 1
 
-enum class Kind {
+public enum class Kind {
     RUN_STARTED,
     NODE_SCHEDULED,
     NODE_COMPLETED,
@@ -49,7 +49,7 @@ enum class Kind {
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */
-data class NewEvent(
+public data class NewEvent(
     val kind: Kind,
     val node: String? = null,
     /** Seqs of the events this one causally follows (the adjacency list). */
@@ -63,7 +63,7 @@ data class NewEvent(
 )
 
 /** What a store returns. Append-only and immutable once written. */
-data class WorkflowEvent(
+public data class WorkflowEvent(
     val runId: String,
     val seq: Long,
     val kind: Kind,

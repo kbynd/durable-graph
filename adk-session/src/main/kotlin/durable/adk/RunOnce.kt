@@ -9,7 +9,7 @@ import io.reactivex.rxjava3.core.Single
 import java.util.Optional
 
 /** The session state key under which [runOnce] marks the message of a turn. */
-const val TURN_KEY = "durable:turn"
+internal const val TURN_KEY: String = "durable:turn"
 
 /**
  * Sends [message] to the agent unless the turn named [key] has already been
@@ -27,7 +27,7 @@ const val TURN_KEY = "durable:turn"
  * agent. With several agents taking turns, the first final response would count
  * even if later agents had not run.
  */
-fun Runner.runOnce(
+public fun Runner.runOnce(
     sessionService: BaseSessionService,
     userId: String,
     sessionId: String,

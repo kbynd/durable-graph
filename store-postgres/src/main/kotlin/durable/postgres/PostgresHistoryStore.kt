@@ -27,14 +27,14 @@ import javax.sql.DataSource
  *
  * Call [migrate] before first use.
  */
-class PostgresHistoryStore(
+public class PostgresHistoryStore(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : ArchivableStore, RunCatalog, HeadReading {
 
     /** Creates or upgrades the tables. Safe to call at every start. */
-    fun migrate() {
+    public fun migrate() {
         PostgresSchema.migrate(ds)
     }
 

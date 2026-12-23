@@ -3,43 +3,43 @@ package durable
 import java.util.concurrent.ThreadLocalRandom
 
 /** Another writer appended first, or the caller's view of the log was stale. Reload and retry. */
-open class ConcurrencyException(message: String) : RuntimeException(message)
+public open class ConcurrencyException(message: String) : RuntimeException(message)
 
 /**
  * Append-only log per run. Deliberately small so any backend (Postgres,
  * SQLite, DynamoDB, an ADK session service) can implement it.
  */
-interface HistoryStore {
+public interface HistoryStore {
     /** The seq the next appended event will get (0 for an empty run). */
-    fun nextSeq(runId: String): Long
+    public fun nextSeq(runId: String): Long
 
     /**
      * Appends [events] at [expectedNextSeq], atomically and in order.
      * Throws [ConcurrencyException] if the log has moved on. Returns the new next seq.
      * Run ids, node names and payloads must pass [requireStorable].
      */
-    fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long
+    public fun append(runId: String, expectedNextSeq: Long, events: List<NewEvent>): Long
 
     /** Events with seq >= [fromSeq], oldest first. */
-    fun read(runId: String, fromSeq: Long = 0, limit: Int = Int.MAX_VALUE): List<WorkflowEvent>
+    public fun read(runId: String, fromSeq: Long = 0, limit: Int = Int.MAX_VALUE): List<WorkflowEvent>
 
     /** The newest event of [kind], or null. Used to find the latest checkpoint or snapshot. */
-    fun latest(runId: String, kind: Kind): WorkflowEvent?
+    public fun latest(runId: String, kind: Kind): WorkflowEvent?
 }
 
 /** A store that can say which runs it holds. */
-interface RunCatalog {
+public interface RunCatalog {
     /** Ids of runs with at least one event whose id starts with [prefix], sorted by code point. */
-    fun runIds(prefix: String): List<String>
+    public fun runIds(prefix: String): List<String>
 }
 
 /** A store that can read events without transferring their whole payloads. */
-interface HeadReading {
+public interface HeadReading {
     /**
      * Every event of a run, oldest first, each with at most the first
      * [headLength] code points of its payload.
      */
-    fun readHeads(runId: String, headLength: Int): List<WorkflowEvent>
+    public fun readHeads(runId: String, headLength: Int): List<WorkflowEvent>
 }
 
 /**
@@ -47,7 +47,7 @@ interface HeadReading {
  * there first. Only for events that are correct whatever came before them: a
  * writer that decides what to write from what it read must use [HistoryStore.append].
  */
-fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts: Int = 20): Long {
+@InternalDurableApi public fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts: Int = 20): Long {
     var last: ConcurrencyException? = null
     repeat(attempts) { attempt ->
         try {
@@ -70,7 +70,7 @@ fun HistoryStore.appendRetrying(runId: String, events: List<NewEvent>, attempts:
  * unpaired surrogates. Every store applies it, so code tested against one store
  * behaves the same on another.
  */
-fun requireStorable(runId: String, events: List<NewEvent>) {
+@InternalDurableApi public fun requireStorable(runId: String, events: List<NewEvent>) {
     fun check(text: String?, what: String) {
         if (text == null) return
         var i = 0

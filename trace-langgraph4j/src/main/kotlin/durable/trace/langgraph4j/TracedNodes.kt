@@ -13,8 +13,8 @@ import org.bsc.langgraph4j.state.Channel
 import org.bsc.langgraph4j.state.Channels
 import org.bsc.langgraph4j.state.Reducer
 
-const val TRACE_KEY = "trace"
-const val TRACE_CAP = 500
+public const val TRACE_KEY: String = "trace"
+public const val TRACE_CAP: Int = 500
 
 /**
  * The channel to register under [TRACE_KEY]. Merges steps by id and trims to [max]
@@ -27,7 +27,7 @@ const val TRACE_CAP = 500
  * and leave capping to the outer graph. If it trims, LangGraph4j takes its list
  * as a replacement and steps from sibling branches can be lost.
  */
-fun traceChannel(max: Int = TRACE_CAP): Channel<List<TraceStep>> = Channels.base(
+public fun traceChannel(max: Int = TRACE_CAP): Channel<List<TraceStep>> = Channels.base(
     Reducer<List<TraceStep>> { old, new ->
         val held = old.mapTo(HashSet()) { it.id }
         // A subgraph's cap may have marked a step we hold as followed.
@@ -38,18 +38,18 @@ fun traceChannel(max: Int = TRACE_CAP): Channel<List<TraceStep>> = Channels.base
 ) { ArrayList() }
 
 /** A trace channel that never trims, for compiled subgraphs. See [traceChannel]. */
-fun uncappedTraceChannel(): Channel<List<TraceStep>> = traceChannel(Int.MAX_VALUE)
+public fun uncappedTraceChannel(): Channel<List<TraceStep>> = traceChannel(Int.MAX_VALUE)
 
 /** The trace held in this state, oldest first. */
-fun AgentState.trace(): List<TraceStep> = value<List<TraceStep>>(TRACE_KEY).orElse(emptyList())
+public fun AgentState.trace(): List<TraceStep> = value<List<TraceStep>>(TRACE_KEY).orElse(emptyList())
 
 /**
  * State with only a trace channel, for graphs that have no schema of their own.
  * Otherwise add `TRACE_KEY to traceChannel()` to the existing schema.
  */
-class TracedState(init: Map<String, Any>) : AgentState(init) {
-    companion object {
-        val SCHEMA: Map<String, Channel<*>> = mapOf(TRACE_KEY to traceChannel())
+public class TracedState(init: Map<String, Any>) : AgentState(init) {
+    public companion object {
+        public val SCHEMA: Map<String, Channel<*>> = mapOf(TRACE_KEY to traceChannel())
     }
 }
 
@@ -63,7 +63,7 @@ class TracedState(init: Map<String, Any>) : AgentState(init) {
  * On failure the state update is lost, so the failing step travels on [TracedFailure];
  * find it with [tracedFailure] and render it with the checkpointed trace.
  */
-fun <S : AgentState> traced(
+public fun <S : AgentState> traced(
     stage: String,
     graph: GraphDef,
     body: (S) -> Map<String, Any>,
@@ -84,7 +84,7 @@ fun <S : AgentState> traced(
  *
  * The node fails if the run has no thread id.
  */
-fun <S : AgentState> tracedWithKey(
+public fun <S : AgentState> tracedWithKey(
     stage: String,
     graph: GraphDef,
     body: (S, String) -> Map<String, Any>,
@@ -117,5 +117,5 @@ private fun step(
 }
 
 /** The [TracedFailure] behind an exception thrown by a graph run, however deeply it is wrapped. */
-fun Throwable.tracedFailure(): TracedFailure? =
+public fun Throwable.tracedFailure(): TracedFailure? =
     generateSequence(this) { it.cause }.take(32).filterIsInstance<TracedFailure>().firstOrNull()

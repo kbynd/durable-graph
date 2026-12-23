@@ -19,10 +19,10 @@ import javax.sql.DataSource
  *
  * Call [migrate] before first use.
  */
-class PostgresRunQueue(private val ds: DataSource) : RunQueue {
+public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
 
     /** Creates or upgrades the tables, the event log's too. Safe to call at every start. */
-    fun migrate() {
+    public fun migrate() {
         PostgresSchema.migrate(ds)
     }
 

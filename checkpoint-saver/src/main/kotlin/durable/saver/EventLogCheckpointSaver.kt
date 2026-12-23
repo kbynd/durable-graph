@@ -3,6 +3,7 @@ package durable.saver
 import durable.ConcurrencyException
 import durable.HeadReading
 import durable.HistoryStore
+import durable.InternalDurableApi
 import durable.Kind
 import durable.LogErasedException
 import durable.NewEvent
@@ -30,10 +31,10 @@ import java.util.concurrent.CompletableFuture
  * How a compiled subgraph starts: its first node, which must not depend on a
  * condition, and the defaults of any state that only the subgraph declares.
  */
-class SubgraphStart(val entry: String, val defaults: Map<String, Any> = emptyMap())
+public class SubgraphStart(public val entry: String, public val defaults: Map<String, Any> = emptyMap())
 
 /** A paused run goes on by itself [at] this time, with [update] applied to its state. */
-class Timer(val at: Instant, val update: Map<String, Any> = emptyMap())
+public class Timer(public val at: Instant, public val update: Map<String, Any> = emptyMap())
 
 /**
  * What a new owner finds in a run's log. [finished] means the graph completed
@@ -41,27 +42,27 @@ class Timer(val at: Instant, val update: Map<String, Any> = emptyMap())
  * caller or by its timer, at its [latest] checkpoint. [timer] is the one set at
  * that checkpoint, if any.
  */
-class ClaimedRun(
-    val latest: Checkpoint?,
-    val finished: Boolean,
-    val wakeUpdate: Map<String, Any>?,
-    val timer: Timer? = null,
+@InternalDurableApi public class ClaimedRun(
+    public val latest: Checkpoint?,
+    public val finished: Boolean,
+    public val wakeUpdate: Map<String, Any>?,
+    public val timer: Timer? = null,
 )
 
 /** What a run's log says about a destructive node's work for one idempotency key. */
-sealed interface EffectState {
+@InternalDurableApi public sealed interface EffectState {
     /** Nothing was recorded: the work was never started. */
-    object NotStarted : EffectState
+    public object NotStarted : EffectState
 
     /** It was started and nothing says how it ended: it may or may not have happened. */
-    object Unknown : EffectState
+    public object Unknown : EffectState
 
     /** It happened, and the node returned [update]. */
-    class Done(val update: Map<String, Any>) : EffectState
+    public class Done(public val update: Map<String, Any>) : EffectState
 }
 
 /** A destructive node's work whose outcome nobody has recorded. */
-data class UnresolvedEffect(val node: String, val key: String)
+public data class UnresolvedEffect(val node: String, val key: String)
 
 /**
  * What a run's log says about delivering a signal to it, as read up to
@@ -69,11 +70,11 @@ data class UnresolvedEffect(val node: String, val key: String)
  * wake is in it that no worker has claimed the run since. [nextNode] is where the
  * latest checkpoint goes on, if there is one.
  */
-class SignalPoint(
-    val nextSeq: Long,
-    val delivered: Boolean,
-    val woken: Boolean,
-    val nextNode: String?,
+@InternalDurableApi public class SignalPoint(
+    public val nextSeq: Long,
+    public val delivered: Boolean,
+    public val woken: Boolean,
+    public val nextNode: String?,
     internal val checkpointId: String?,
 )
 
@@ -101,7 +102,7 @@ class SignalPoint(
  * checkpoint saver cannot be resumed at all, and compiled subgraphs run as
  * parallel branches are not supported. Flattened subgraphs need nothing.
  */
-class EventLogCheckpointSaver<S : AgentState>(
+public class EventLogCheckpointSaver<S : AgentState>(
     private val store: HistoryStore,
     private val serializer: StateSerializer<S>,
     private val subgraphs: Map<String, SubgraphStart> = emptyMap(),
@@ -147,7 +148,7 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     /** Drops what this instance knows about a run, so that its next use reads the log again. */
     @Synchronized
-    fun forget(runId: String) {
+    public fun forget(runId: String) {
         runs.remove(runId)
         subgraphs.keys.forEach { runs.remove(subgraphRunId(runId, it)) }
     }
@@ -161,7 +162,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * Do not claim a run that this instance is still executing.
      */
     @Synchronized
-    fun claim(runId: String, epoch: Long, owner: String): ClaimedRun {
+    @InternalDurableApi public fun claim(runId: String, epoch: Long, owner: String): ClaimedRun {
         require('\n' !in owner) { "an owner must not contain newlines" }
         val folded = claimLog(runId, epoch, owner)
         subgraphs.keys.forEach { claimLog(subgraphRunId(runId, it), epoch, owner) }
@@ -197,7 +198,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * Writes a run's input as the first event of its log. False if the run was
      * already submitted, in which case the first input stands.
      */
-    fun submit(runId: String, input: Map<String, Any>): Boolean {
+    @InternalDurableApi public fun submit(runId: String, input: Map<String, Any>): Boolean {
         val event = NewEvent(Kind.RUN_SUBMITTED, payload = "$INPUT_FORMAT\n${serializer.writeDataAsString(input)}")
         try {
             store.append(runId, 0, listOf(event))
@@ -213,7 +214,7 @@ class EventLogCheckpointSaver<S : AgentState>(
     }
 
     /** The input a run was submitted with. */
-    fun submittedInput(runId: String): Map<String, Any> {
+    @InternalDurableApi public fun submittedInput(runId: String): Map<String, Any> {
         val first = store.read(runId, 0, 1).singleOrNull()
         check(first?.kind == Kind.RUN_SUBMITTED) { "run $runId was never submitted" }
         val (format, data) = first!!.payload!!.split("\n", limit = 2)
@@ -231,7 +232,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * copy of the run that has been replaced: if it holds the run, [claim] or
      * [forget] it before resuming.
      */
-    fun recordWake(runId: String, expectedNextSeq: Long, update: Map<String, Any>) {
+    @InternalDurableApi public fun recordWake(runId: String, expectedNextSeq: Long, update: Map<String, Any>) {
         val latest = checkNotNull(load(runId).current.firstOrNull()) { "run $runId has no checkpoint to wake" }
         store.append(runId, expectedNextSeq, listOf(wake(latest.id(), update)))
     }
@@ -242,7 +243,7 @@ class EventLogCheckpointSaver<S : AgentState>(
     )
 
     /** What to decide from before [recordSignal]. Changes nothing, held runs included. */
-    fun signalPoint(runId: String, signalId: String): SignalPoint {
+    @InternalDurableApi public fun signalPoint(runId: String, signalId: String): SignalPoint {
         val folded = load(runId)
         val latest = folded.current.firstOrNull()
         return SignalPoint(
@@ -259,7 +260,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * does, at the position [at] was read. Throws [ConcurrencyException] if the log
      * has moved on: read the point again. A signal id must not contain newlines.
      */
-    fun recordSignal(runId: String, at: SignalPoint, signalId: String, update: Map<String, Any>) {
+    @InternalDurableApi public fun recordSignal(runId: String, at: SignalPoint, signalId: String, update: Map<String, Any>) {
         require('\n' !in signalId) { "a signal id must not contain newlines" }
         val checkpointId = checkNotNull(at.checkpointId) { "run $runId has no checkpoint to signal" }
         val signal = NewEvent(Kind.SIGNAL, payload = "$SIGNAL_FORMAT\n$signalId")
@@ -288,7 +289,7 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     /** Records when the held run, paused at its latest checkpoint, is to go on. */
     @Synchronized
-    fun recordTimer(runId: String, timer: Timer) {
+    @InternalDurableApi public fun recordTimer(runId: String, timer: Timer) {
         val data = serializer.writeDataAsString(timer.update)
         val payload = "$TIMER_FORMAT\n${latestId(runId)}\n${timer.at}\n$data"
         append(runId, NewEvent(Kind.TIMER_SET, payload = payload))
@@ -296,18 +297,18 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     /** Records that the held run's timer fired, which wakes it with the timer's update. */
     @Synchronized
-    fun recordTimerFired(runId: String, timer: Timer) {
+    @InternalDurableApi public fun recordTimerFired(runId: String, timer: Timer) {
         val payload = "$WAKE_FORMAT\n${latestId(runId)}\n${serializer.writeDataAsString(timer.update)}"
         append(runId, NewEvent(Kind.TIMER_FIRED, payload = payload))
     }
 
     /** Retries of the held run since it last got further, or null if this instance does not hold it. */
     @Synchronized
-    fun failures(runId: String): Int? = runs[runId]?.failures
+    @InternalDurableApi public fun failures(runId: String): Int? = runs[runId]?.failures
 
     /** Records a failure of the held run. [retrying] counts it; otherwise the count starts again. */
     @Synchronized
-    fun recordFailure(runId: String, retrying: Boolean, error: String) {
+    @InternalDurableApi public fun recordFailure(runId: String, retrying: Boolean, error: String) {
         val run = held(runId)
         val payload = "$FAILURE_FORMAT\n${if (retrying) RETRYING else GIVEN_UP}\n$error"
         append(runId, NewEvent(Kind.RUN_FAILED, payload = payload))
@@ -321,7 +322,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * a replaced worker finds out before it calls anything.
      */
     @Synchronized
-    fun effectState(runId: String, key: String): EffectState {
+    @InternalDurableApi public fun effectState(runId: String, key: String): EffectState {
         val entry = held(runId).effects[key] ?: return EffectState.NotStarted
         return entry.update?.let { EffectState.Done(read(it.value)) } ?: EffectState.Unknown
     }
@@ -332,7 +333,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * over, and then nothing may be called.
      */
     @Synchronized
-    fun recordEffectStarted(runId: String, key: String, node: String) {
+    @InternalDurableApi public fun recordEffectStarted(runId: String, key: String, node: String) {
         held(runId)
         append(runId, effectEvent(key, node, EFFECT_STARTED, ""))
         held(runId).effects[key] = EffectEntry(node, null)
@@ -340,7 +341,7 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     /** Records that the work for [key] happened and the node returned [update], which must be serialisable. */
     @Synchronized
-    fun recordEffectDone(runId: String, key: String, node: String, update: Map<String, Any>) {
+    @InternalDurableApi public fun recordEffectDone(runId: String, key: String, node: String, update: Map<String, Any>) {
         held(runId)
         val data = serializer.writeDataAsString(update)
         append(runId, effectEvent(key, node, EFFECT_DONE, data))
@@ -349,14 +350,14 @@ class EventLogCheckpointSaver<S : AgentState>(
 
     /** Records that the work for [key] is known not to have happened, so that it counts as never started. */
     @Synchronized
-    fun recordEffectNotDone(runId: String, key: String, node: String) {
+    @InternalDurableApi public fun recordEffectNotDone(runId: String, key: String, node: String) {
         held(runId)
         append(runId, effectEvent(key, node, EFFECT_NOT_DONE, ""))
         held(runId).effects.remove(key)
     }
 
     /** The destructive work in the run's log that was started and never recorded as happened or not. */
-    fun unresolvedEffects(runId: String): List<UnresolvedEffect> =
+    @InternalDurableApi public fun unresolvedEffects(runId: String): List<UnresolvedEffect> =
         load(runId).effects.filterValues { it.update == null }.map { (key, entry) -> UnresolvedEffect(entry.node, key) }
 
     /**
@@ -365,7 +366,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * is recorded with the wake that sends the run on, at [expectedNextSeq] as
      * [recordWake] does. False if [key] has no unresolved work.
      */
-    fun recordEffectResolution(runId: String, expectedNextSeq: Long, key: String, done: Map<String, Any>?): Boolean {
+    @InternalDurableApi public fun recordEffectResolution(runId: String, expectedNextSeq: Long, key: String, done: Map<String, Any>?): Boolean {
         val folded = load(runId)
         val entry = folded.effects[key]?.takeIf { it.update == null } ?: return false
         val latest = checkNotNull(folded.current.firstOrNull()) { "run $runId has no checkpoint to wake" }
@@ -397,11 +398,11 @@ class EventLogCheckpointSaver<S : AgentState>(
         return LinkedList(run.checkpoints)
     }
 
-    override fun insertedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint) =
+    override fun insertedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint): Unit =
         save(config, checkpoints, checkpoint, replaces = null)
 
     /** `config.checkPointId` names the checkpoint being replaced; the new one may have another id. */
-    override fun updatedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint) =
+    override fun updatedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint): Unit =
         save(config, checkpoints, checkpoint, replaces = config.checkPointId().get())
 
     @Synchronized
@@ -535,7 +536,7 @@ class EventLogCheckpointSaver<S : AgentState>(
      * A node can still run twice if the process stops after the node did its work
      * and before the result was recorded: send side effects the idempotency key.
      */
-    fun reusing(action: AsyncNodeActionWithConfig<S>): AsyncNodeActionWithConfig<S> {
+    public fun reusing(action: AsyncNodeActionWithConfig<S>): AsyncNodeActionWithConfig<S> {
         val reusing = AsyncNodeActionWithConfig<S> { state, config ->
             val key = config.idempotencyKey().orElseThrow {
                 IllegalStateException("reusing() needs the idempotency key: call addTracing() and set a thread id")

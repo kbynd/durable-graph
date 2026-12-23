@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
  * in milliseconds, as [Metric.units] says. Gauges are read when the SDK collects, and one
  * that throws is skipped for that collection.
  */
-class OpenTelemetryTelemetry(otel: OpenTelemetry, scope: String = "durable-graph") : Telemetry {
+public class OpenTelemetryTelemetry(otel: OpenTelemetry, scope: String = "durable-graph") : Telemetry {
     private val meter = otel.getMeter(scope)
     private val tracer: Tracer = otel.getTracer(scope)
     private val counters = ConcurrentHashMap<String, LongCounter>()

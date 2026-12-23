@@ -61,7 +61,7 @@ import java.util.concurrent.ThreadLocalRandom
  * a known subject with the user id, unless you say otherwise. An application's
  * shared state belongs to nobody and is never erased: keep personal data out of it.
  */
-class LogSessionService(
+public class LogSessionService(
     private val store: HistoryStore,
     private val conversations: ConversationRegistry? = null,
     private val clock: Clock = Clock.systemUTC(),
@@ -180,7 +180,7 @@ class LogSessionService(
      * what is meant to outlast one conversation. Keys have no `user:` prefix.
      * Empty if there is none. Reads the user's whole state log.
      */
-    fun userState(appName: String, userId: String): Map<String, Any> =
+    public fun userState(appName: String, userId: String): Map<String, Any> =
         foldUserState(store.read(sharedLog(State.USER_PREFIX, appName, userId)))
 
     /**
@@ -188,7 +188,7 @@ class LogSessionService(
      * value is null, and returns the new state. Other entries stay. Values are
      * stored as JSON, and read back as JSON types: objects as maps.
      */
-    fun updateUserState(appName: String, userId: String, changes: Map<String, Any?>): Map<String, Any> =
+    public fun updateUserState(appName: String, userId: String, changes: Map<String, Any?>): Map<String, Any> =
         updateUserState(appName, userId) { changes }
 
     /**
@@ -198,7 +198,7 @@ class LogSessionService(
      *
      * Sessions already loaded see the change when they are loaded again.
      */
-    fun updateUserState(
+    public fun updateUserState(
         appName: String,
         userId: String,
         change: (Map<String, Any>) -> Map<String, Any?>,
