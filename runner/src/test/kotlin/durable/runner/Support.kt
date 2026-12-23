@@ -137,25 +137,24 @@ fun worker(
 ): Worker {
     val saver = EventLogCheckpointSaver(store, serializer(), subgraphs, snapshotEvery)
     val app = graph(saver)
-    val runner = Runner(
-        app, saver, store, queue,
-        owner = owner,
-        concurrency = concurrency,
-        lease = lease,
-        pollEvery = Duration.ofMillis(10),
-        maxAttempts = maxAttempts,
-        listener = events,
-        configure = configure,
-        handBackDelay = handBackDelay,
-        retry = retry,
-        nodeRetry = nodeRetry,
-        effects = effects,
-        timers = timers,
-        clock = clock,
-        conversations = conversations,
-        telemetry = telemetry,
-        stepLimit = stepLimit,
-    )
+    val runner = Runner(app, saver, store, queue) {
+        this.owner = owner
+        this.concurrency = concurrency
+        this.lease = lease
+        pollEvery = Duration.ofMillis(10)
+        this.maxAttempts = maxAttempts
+        listener = events
+        this.configure = configure
+        this.handBackDelay = handBackDelay
+        this.retry = retry
+        this.nodeRetry = nodeRetry
+        this.effects = effects
+        this.timers = timers
+        this.clock = clock
+        this.conversations = conversations
+        this.telemetry = telemetry
+        this.stepLimit = stepLimit
+    }
     return Worker(saver, app, runner)
 }
 

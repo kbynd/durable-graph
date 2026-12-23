@@ -153,50 +153,37 @@ public class Runner<S : AgentState>(
     private val saver: EventLogCheckpointSaver<S>,
     private val store: HistoryStore,
     private val queue: RunQueue,
-    public val owner: String = UUID.randomUUID().toString(),
-    private val concurrency: Int = 4,
-    private val lease: Duration = Duration.ofSeconds(30),
-    private val pollEvery: Duration = Duration.ofMillis(500),
-    private val maxAttempts: Int = 5,
-    private val listener: RunnerListener = object : RunnerListener {},
-    /** Adds to the config each run executes with, such as a parallel node's executor. The thread id is the run id. */
-    private val configure: (RunnableConfig.Builder) -> Unit = {},
-    /** How long a run this graph cannot go on with is kept from being claimed again. */
-    private val handBackDelay: Duration = lease,
-    private val retry: RetryPolicy = RetryPolicy.NONE,
-    /**
-     * Policies for single nodes, by node id. A node named here is retried by its policy and
-     * never by [retry], so [RetryPolicy.NONE] means it is never retried. The branches of a
-     * parallel group are retried together, whichever of them failed: naming one of them, or
-     * the group itself, gives the whole group that policy, and they may not name different
-     * ones. A compiled subgraph is named by its own id, as are the branches of a fan-out
-     * inside a flattened subgraph by their group's. Every key must be a node of the graph,
-     * so that a misspelt name cannot leave a node on the default.
-     */
-    private val nodeRetry: Map<String, RetryPolicy> = emptyMap(),
-    /**
-     * The destructive nodes of the graph, by node id: the same [Effect] each was
-     * wrapped with by [effect]. They are listed to [RunnerListener.effectNodes]
-     * when the runner starts, and checked to be nodes of the graph and not also in
-     * [nodeRetry]: a destructive node is retried only as its own declaration says,
-     * never by [retry].
-     */
-    public val effects: Map<String, Effect> = emptyMap(),
-    private val timers: TimerPolicy<S>? = null,
-    /** What timers are compared with. The queue times delays by its own clock. */
-    private val clock: Clock = Clock.systemUTC(),
-    /** Where [submit] records whose each run is, so that it can be erased. */
-    private val conversations: ConversationRegistry? = null,
-    /** Where claim delay, resume time, the backlog and the rest of [Metric] are reported. */
-    private val telemetry: Telemetry = Telemetry.NONE,
-    /**
-     * Most steps a worker takes on a run before it must pause or finish. A run that takes more
-     * fails ("Maximum number of iterations"): it guards against a loop that never ends. A pause or
-     * a new claim starts the count again. LangGraph4j's own limit is 25; [configure] may still
-     * override this for a run.
-     */
-    private val stepLimit: Int = DEFAULT_STEP_LIMIT,
+    /** Everything else; see [RunnerSettings]. It is read once, here. */
+    settings: RunnerSettings<S> = RunnerSettings(),
 ) : AutoCloseable {
+
+    /** As the primary constructor, with the settings you want changed set in [settings]. */
+    public constructor(
+        graph: CompiledGraph<S>,
+        saver: EventLogCheckpointSaver<S>,
+        store: HistoryStore,
+        queue: RunQueue,
+        settings: RunnerSettings<S>.() -> Unit,
+    ) : this(graph, saver, store, queue, RunnerSettings<S>().apply(settings))
+
+    /** Names this runner on the runs it holds. */
+    public val owner: String = settings.owner ?: UUID.randomUUID().toString()
+    private val concurrency = settings.concurrency
+    private val lease = settings.lease
+    private val pollEvery = settings.pollEvery
+    private val maxAttempts = settings.maxAttempts
+    private val listener = settings.listener
+    private val configure = settings.configure
+    private val handBackDelay = settings.handBackDelay ?: lease
+    private val retry = settings.retry
+    private val nodeRetry = settings.nodeRetry.toMap()
+    /** The destructive nodes this runner was given, by node id. */
+    public val effects: Map<String, Effect> = settings.effects.toMap()
+    private val timers = settings.timers
+    private val clock = settings.clock
+    private val conversations = settings.conversations
+    private val telemetry = settings.telemetry
+    private val stepLimit = settings.stepLimit
 
     /** [nodeRetry] by the id a checkpoint saves, which for a branch of a parallel group is the group's. */
     private val policies: Map<String, RetryPolicy> = nodeRetry + graph.parallelGroups().mapNotNull { (group, branches) ->
