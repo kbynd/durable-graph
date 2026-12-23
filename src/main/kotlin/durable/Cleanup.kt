@@ -145,7 +145,7 @@ public class Cleanup(
     private fun RunStatus.isPending() = when (this) {
         RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING -> true
         RunStatus.WAITING -> !retention.includeWaiting
-        RunStatus.DONE, RunStatus.FAILED -> false
+        RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED -> false
     }
 
     /**

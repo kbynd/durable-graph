@@ -115,6 +115,6 @@ public class Archiver(
     private fun RunStatus.isPending() = when (this) {
         RunStatus.RUNNABLE, RunStatus.RUNNING, RunStatus.SLEEPING -> true
         RunStatus.WAITING -> !policy.includeWaiting
-        RunStatus.DONE, RunStatus.FAILED -> false
+        RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED -> false
     }
 }

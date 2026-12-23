@@ -1,4 +1,6 @@
 public final class durable/saver/EventLogCheckpointSaver : org/bsc/langgraph4j/checkpoint/AbstractCheckpointSaver {
+	public static final field CANCEL_ATTEMPTS I
+	public static final field CANCEL_FORMAT Ljava/lang/String;
 	public static final field CHANGE_APPENDED Ljava/lang/String;
 	public static final field CHANGE_FORMAT Ljava/lang/String;
 	public static final field CHANGE_REMOVED Ljava/lang/String;
