@@ -39,10 +39,13 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 /** How many steps a worker may take on a run before it must pause or finish, unless [Runner] is told otherwise: LangGraph4j's own limit. */
 public const val DEFAULT_STEP_LIMIT: Int = 25
 
+/** How often [Runner.signal] tries again when another writer got to the log first. */
+private const val SIGNAL_ATTEMPTS = 20
+
+/** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 public interface RunnerListener {
     /** A run was left [status]. [cause] is why it failed: what the node threw, if a node did. */
     public fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
@@ -655,7 +658,6 @@ public class Runner<S : AgentState>(
 
     private companion object {
         val LONGEST_SLEEP: Duration = Duration.ofDays(366)
-        const val SIGNAL_ATTEMPTS = 20
     }
 
     private fun daemons(name: String, numbered: Boolean = false): ThreadFactory {

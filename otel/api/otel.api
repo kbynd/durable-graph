@@ -1,0 +1,9 @@
+public final class durable/otel/OpenTelemetryTelemetry : durable/Telemetry {
+	public fun <init> (Lio/opentelemetry/api/OpenTelemetry;Ljava/lang/String;)V
+	public synthetic fun <init> (Lio/opentelemetry/api/OpenTelemetry;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun count (Ljava/lang/String;Ljava/util/Map;J)V
+	public fun gauge (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)V
+	public fun record (Ljava/lang/String;DLjava/util/Map;)V
+	public fun startSpan (Ljava/lang/String;Ljava/util/Map;)Ldurable/Span;
+}
+

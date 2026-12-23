@@ -1,0 +1,47 @@
+public final class durable/postgres/PostgresConversationRegistry : durable/ConversationRegistry {
+	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun active (Ljava/lang/String;Ljava/time/Instant;)V
+	public fun archived (Ljava/lang/String;Ljava/time/Instant;)V
+	public fun claimQuiet (Ljava/time/Instant;Ljava/time/Instant;Ljava/time/Instant;ILjava/time/Instant;)Ljava/util/List;
+	public fun claimToArchive (Ljava/time/Instant;Ljava/time/Instant;Ljava/time/Instant;ILjava/time/Instant;)Ljava/util/List;
+	public fun get (Ljava/lang/String;)Ldurable/Conversation;
+	public fun hold (Ljava/lang/String;Ljava/time/Instant;)V
+	public fun holdArchive (Ljava/lang/String;Ljava/time/Instant;)V
+	public final fun migrate ()V
+	public fun of (Ldurable/Subject;)Ljava/util/List;
+	public fun reassign (Ldurable/Subject;Ldurable/Subject;)I
+	public fun register (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Z)Ldurable/Conversation;
+	public fun remove (Ljava/lang/String;)V
+}
+
+public final class durable/postgres/PostgresHistoryStore : durable/ArchivableStore, durable/HeadReading, durable/RunCatalog {
+	public static final field LOCKS I
+	public fun <init> (Ljavax/sql/DataSource;Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;)V
+	public synthetic fun <init> (Ljavax/sql/DataSource;Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun append (Ljava/lang/String;JLjava/util/List;)J
+	public fun collapse (Ljava/lang/String;JLdurable/NewEvent;)Z
+	public fun erase (Ljava/lang/String;ZLjava/lang/Long;)Z
+	public fun latest (Ljava/lang/String;Ldurable/Kind;)Ldurable/WorkflowEvent;
+	public final fun migrate ()V
+	public fun nextSeq (Ljava/lang/String;)J
+	public fun read (Ljava/lang/String;JI)Ljava/util/List;
+	public fun readHeads (Ljava/lang/String;I)Ljava/util/List;
+	public fun runIds (Ljava/lang/String;)Ljava/util/List;
+}
+
+public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
+	public static final field HELD Ljava/lang/String;
+	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun backlog ()Ldurable/Backlog;
+	public fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;
+	public fun finish (Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;J)Z
+	public fun get (Ljava/lang/String;)Ldurable/RunInfo;
+	public fun handBack (Ldurable/Lease;JLjava/lang/String;)Z
+	public fun heartbeat (Ldurable/Lease;J)Z
+	public final fun migrate ()V
+	public fun remove (Ljava/lang/String;)Z
+	public fun statuses (Ljava/util/Collection;)Ljava/util/Map;
+	public fun submit (Ljava/lang/String;)Z
+	public fun wake (Ljava/lang/String;)Z
+}
+
