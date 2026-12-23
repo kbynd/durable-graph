@@ -30,7 +30,7 @@ No linter is configured.
 
 ## Architecture
 
-- **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (`InMemoryHistoryStore`; `PostgresHistoryStore` in `store-postgres`). `testkit`'s `HistoryStoreContract` is what every store must pass. `Trace` walks the `parents` seqs on node events, which nothing in the modules writes yet.
+- **Event log** (`src/main/kotlin/durable/`): `HistoryStore` is an append-only log per run (`InMemoryHistoryStore`; `PostgresHistoryStore` in `store-postgres`). `testkit`'s `HistoryStoreContract` is what every store must pass. `WorkflowEvent.parents` on node events is not written by any module yet; the causal trace is the in-state one below.
 - **In-state trace** (`durable/trace/`): `TraceSteps` builds the `TraceStep`s kept in graph state. The `trace-langgraph4j` module holds `addTracing()` (traces a built graph, reading predecessors from its own edges), `traced` (wraps one node body against a hand-written `GraphDef`), `tracedWithKey` (also passes the idempotency key, run id plus step id), `traceChannel` (merges by id and caps) and `tracedFailure()` (finds the failed step in a thrown exception).
 - `GraphDef` holds declared edges only: predecessors for the trace, and a topology hash.
 
