@@ -547,9 +547,27 @@ val runner = Runner(app, saver, store, queue) {
 - Delays are timed by the queue's clock and compared with the runner's `clock`. A runner whose clock is behind puts the run back to sleep until its clock agrees.
 - `interruptBefore` and `interruptAfter` pauses, and nodes that interrupt themselves, can all have timers. Pauses inside a compiled subgraph are [not checked](#pauses-and-approvals) after a crash.
 
+### Cancelling a run
+
+```kotlin
+runner.cancel("order-42", reason = "the customer withdrew")   // true if this call cancelled it
+```
+
+A cancelled run is `CANCELLED`: it is never claimed, woken or signalled again, and `reason` is kept as its error text. Its log stays, so you can still read what it did, and it is erased and archived like a finished one.
+
+- **A run that is not being worked on** (waiting for a worker, paused, sleeping, failed) stops at once. Cancelling a `FAILED` run closes it.
+- **A run a worker is in the middle of cannot be interrupted.** LangGraph4j cannot stop a node, so the node it is in runs to its end. But the cancellation is written to the log first, so nothing that node or a later one does is saved, as if the worker had lost the run (the runner does not report that as abandoned). The run is not claimed again.
+- **Side effects of that last node still happen.** A node that must not be cut off halfway is an [`effect`](#destructive-nodes). One cancelled between its start and its end is left in `unresolvedEffects(runId)`: nobody recorded what the call did, so look at the provider, as you would after a crash.
+- False if there is no such run, it is `DONE`, or it was already cancelled. A `DONE` run is not changed.
+- Safe to call from any process and again after it throws. If a process dies between the two writes (the log, then the queue), the next `cancel` finishes it, and so does the next worker to claim the run.
+- The listener's `finished` is told `CANCELLED`, and `durable.runs.finished` counts it with `status=cancelled`, from the process that cancelled.
+- A custom `RunQueue` needs `cancel`. The queue contract in `testkit` checks it.
+
+Finished runs stay in the queue until [erased](#deleting-user-data).
+
 ### Not built yet
 
-Cancelling a run. Finished runs stay in the queue until [erased](#deleting-user-data).
+Nothing is listed here now.
 
 ## Metrics and spans
 

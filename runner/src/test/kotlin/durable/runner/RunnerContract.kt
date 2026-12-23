@@ -524,6 +524,103 @@ abstract class RunnerContract {
     }
 
     @Test
+    fun `a paused run is cancelled for good`() {
+        val b = newBackend()
+        val events = Events()
+        val w = worker(b.store, b.queue, events) { saver -> approvalGraph(saver, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.WAITING)
+
+        assertTrue(w.runner.cancel("r", "the customer withdrew"))
+        val info = w.runner.status("r")!!
+        assertEquals(RunStatus.CANCELLED to "the customer withdrew", info.status to info.error)
+        assertEquals(Kind.RUN_CANCELLED, b.store.kinds("r").last())
+        assertEquals(listOf("r"), events.finished.filter { it.second == RunStatus.CANCELLED }.map { it.first })
+
+        assertFalse(w.runner.cancel("r"), "once")
+        assertFalse(w.runner.wake("r"))
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signal("r", "late", mapOf("approved" to true)))
+        assertEquals(0, w.runner.poll())
+        assertEquals(emptyList(), called("r"))
+        assertEquals(Kind.RUN_CANCELLED, b.store.kinds("r").last(), "nothing was written after it")
+    }
+
+    @Test
+    fun `a run no worker has taken yet is cancelled before it starts`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it, calls::add) }.tracked()
+        w.runner.submit("r")
+
+        assertTrue(w.runner.cancel("r"))
+        assertEquals(0, w.runner.poll())
+        assertEquals(RunStatus.CANCELLED, w.runner.status("r")!!.status)
+        assertEquals(emptyList(), called("r"))
+        assertEquals(listOf(Kind.RUN_SUBMITTED, Kind.RUN_CANCELLED), b.store.kinds("r"))
+    }
+
+    @Test
+    fun `a run that a worker is in the middle of runs its node to the end and writes nothing more`() {
+        val b = newBackend()
+        val events = Events()
+        val gate = Gate()
+        val w = worker(b.store, b.queue, events) { saver ->
+            chain(saver, { calls.add(it); if (it.node == "B") gate.pass() })
+        }.tracked()
+        w.runner.submit("r")
+        w.runner.poll()
+        gate.entered.await()
+
+        assertTrue(w.runner.cancel("r"))
+        val log = b.store.read("r")
+        gate.open()
+        await("the worker to let go") { !w.runner.holds("r") }
+
+        assertEquals(RunStatus.CANCELLED, b.queue.status("r"))
+        assertEquals(log, b.store.read("r"), "the worker wrote nothing after the cancellation")
+        assertEquals(listOf("A", "B"), called("r"), "C never ran")
+        assertEquals(emptyList(), events.abandoned.toList(), "a cancellation is not a lost run")
+        assertEquals(listOf("r" to RunStatus.CANCELLED), events.finished.map { it.first to it.second })
+        assertEquals(0, w.runner.poll())
+    }
+
+    @Test
+    fun `a run that is done, or unknown, cannot be cancelled`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue) { chain(it, calls::add) }.tracked()
+        w.runner.submit("r")
+        w.drive("r", RunStatus.DONE)
+
+        assertFalse(w.runner.cancel("r"))
+        assertEquals(RunStatus.DONE, w.runner.status("r")!!.status)
+        assertFalse(w.runner.cancel("nobody"))
+    }
+
+    @Test
+    fun `a cancellation that reached only the log is finished by a second call, or by the next claim`() {
+        val b = newBackend()
+        val events = Events()
+        val w = worker(b.store, b.queue, events) { saver -> approvalGraph(saver, calls::add) }.tracked()
+        w.runner.submit("one")
+        w.runner.submit("two")
+        w.drive("one", RunStatus.WAITING)
+        w.drive("two", RunStatus.WAITING)
+
+        // As if the process died between writing the log and telling the queue.
+        w.saver.recordCancel("one", null)
+        w.saver.recordCancel("two", null)
+        assertEquals(RunStatus.WAITING, b.queue.status("one"))
+
+        assertTrue(w.runner.cancel("one"), "the second call tells the queue")
+        assertEquals(RunStatus.CANCELLED, b.queue.status("one"))
+
+        // Or a wake gets there first: the claim finds the cancellation and ends the run.
+        assertTrue(w.runner.wake("two"))
+        w.drive("two", RunStatus.CANCELLED)
+        assertEquals(emptyList(), called("two"), "the node never ran")
+        assertTrue(events.finished.any { it.first == "two" && it.second == RunStatus.CANCELLED })
+    }
+
+    @Test
     fun `long signal ids are told apart, and an id must be usable`() {
         val b = newBackend()
         val w = twoPauses(b)

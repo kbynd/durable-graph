@@ -70,6 +70,8 @@ public final class durable/runner/Runner : java/lang/AutoCloseable {
 	public fun <init> (Lorg/bsc/langgraph4j/CompiledGraph;Ldurable/saver/EventLogCheckpointSaver;Ldurable/HistoryStore;Ldurable/RunQueue;Ldurable/runner/RunnerSettings;)V
 	public synthetic fun <init> (Lorg/bsc/langgraph4j/CompiledGraph;Ldurable/saver/EventLogCheckpointSaver;Ldurable/HistoryStore;Ldurable/RunQueue;Ldurable/runner/RunnerSettings;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun <init> (Lorg/bsc/langgraph4j/CompiledGraph;Ldurable/saver/EventLogCheckpointSaver;Ldurable/HistoryStore;Ldurable/RunQueue;Lkotlin/jvm/functions/Function1;)V
+	public final fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
+	public static synthetic fun cancel$default (Ldurable/runner/Runner;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 	public fun close ()V
 	public final fun close (Ljava/time/Duration;)V
 	public final fun getEffects ()Ljava/util/Map;

@@ -12,6 +12,7 @@ import durable.Metric
 import durable.Span
 import durable.Subject
 import durable.Telemetry
+import durable.saver.CancelRecord
 import durable.saver.ClaimedRun
 import durable.saver.EventLogCheckpointSaver
 import durable.saver.Timer
@@ -357,6 +358,36 @@ public class Runner<S : AgentState>(
         return true
     }
 
+    /**
+     * Ends a run for good: it becomes [RunStatus.CANCELLED], is never claimed, woken or signalled
+     * again, and its log stays. [reason] is kept as the run's error text. True if this call cancelled it.
+     * False if there is no such run, it has finished (done or failed runs included: a failed one
+     * is closed by this, so only a done one is refused), or it was already cancelled.
+     *
+     * A run that is paused, sleeping or waiting for a worker stops at once. One that a worker is
+     * **running** cannot be interrupted: the node it is in runs to its end, but nothing that node
+     * or a later one does is written to the log, as if the worker had lost the run, and the run is
+     * not claimed again. Side effects of that node still happen: a node that must not be cut off
+     * halfway is an [effect], and one cancelled between its start and its end is left as an
+     * unresolved effect in [unresolvedEffects], whose outcome nobody recorded.
+     *
+     * Safe to call from any process, and again after it throws: the log is written first and the
+     * queue second, and a call that finds only the first done does the second.
+     */
+    public fun cancel(runId: String, reason: String? = null): Boolean {
+        val note = reason?.let(::storable)
+        val recorded = try {
+            saver.recordCancel(runId, note)
+        } catch (e: LogErasedException) {
+            return false
+        }
+        if (recorded == CancelRecord.ENDED) return false
+        if (!queue.cancel(runId, note)) return false
+        report { count(Metric.RUNS_FINISHED, mapOf("status" to "cancelled")) }
+        tell { finished(runId, RunStatus.CANCELLED, null) }
+        return true
+    }
+
     public fun status(runId: String): RunInfo? = queue.get(runId)
 
     /** Looks for work every [pollEvery] until [close]. */
@@ -507,6 +538,8 @@ public class Runner<S : AgentState>(
         saver.forget(held.runId)
         val claimed: ClaimedRun = saver.claim(held.runId, held.epoch, owner)
         report { record(Metric.RESUME_TIME, (System.nanoTime() - resumeStart) / 1e6) }
+        // Cancelled in the log, though the queue may not say so yet: finish the cancellation.
+        if (claimed.cancelled) return Outcome(RunStatus.CANCELLED)
         val latest = claimed.latest
         // Again: an old owner may have written in between.
         cannotContinue(latest)?.let { return it }
@@ -624,6 +657,11 @@ public class Runner<S : AgentState>(
 
     /** The run was left for its lease to run out, or taken by another. */
     private fun abandon(runId: String, cause: Throwable?, span: Span) {
+        // Cancelled meanwhile: its worker is rejected on purpose, which is not a loss to report.
+        if (runCatching { queue.get(runId)?.status }.getOrNull() == RunStatus.CANCELLED) {
+            runCatching { span.set("status", "cancelled") }
+            return
+        }
         report { count(Metric.ABANDONED) }
         cause?.let { runCatching { span.fail(it) } }
         tell { abandoned(runId, cause) }

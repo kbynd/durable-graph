@@ -103,6 +103,17 @@ public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
         }
     }
 
+    override fun cancel(runId: String, reason: String?): Boolean {
+        requireStorable(runId, listOf(NewEvent(Kind.NODE_FAILED, payload = reason)))
+        return update(
+            "UPDATE durable_runs SET status = 'CANCELLED', owner = NULL, attempts = 0, error = ? " +
+                "WHERE run_id = ? AND status NOT IN ('DONE', 'CANCELLED')",
+        ) {
+            setString(1, reason)
+            setString(2, runId)
+        }
+    }
+
     override fun wake(runId: String): Boolean = update(
         "UPDATE durable_runs SET status = 'RUNNABLE', attempts = 0, error = NULL, due_at = clock_timestamp() " +
             "WHERE run_id = ? AND status IN ('WAITING', 'SLEEPING', 'FAILED')",

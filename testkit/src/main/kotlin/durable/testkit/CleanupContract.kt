@@ -203,14 +203,15 @@ abstract class CleanupContract {
 
     @Test
     fun `runs with work pending are kept, and waiting ones unless included`() {
-        val all = listOf(RunStatus.RUNNING, RunStatus.SLEEPING, RunStatus.WAITING, RunStatus.DONE, RunStatus.FAILED, RunStatus.RUNNABLE)
+        val all = listOf(RunStatus.RUNNING, RunStatus.SLEEPING, RunStatus.WAITING, RunStatus.DONE, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.RUNNABLE)
         all.forEach { queued(it.name, it) }
         later(40)
         val report = cleanup().run()
-        assertEquals(2 to 4, report.erased to report.kept)
+        assertEquals(3 to 4, report.erased to report.kept)
         assertEquals(setOf("RUNNING", "SLEEPING", "WAITING", "RUNNABLE"), kept())
         assertNull(b.queue.get("DONE"))
         assertNull(b.queue.get("FAILED"))
+        assertNull(b.queue.get("CANCELLED"))
 
         later(1)
         assertEquals(1, cleanup(thirtyDays.copy(includeWaiting = true)).run().erased)

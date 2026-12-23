@@ -47,6 +47,8 @@ public class Timer(public val at: Instant, public val update: Map<String, Any> =
     public val finished: Boolean,
     public val wakeUpdate: Map<String, Any>?,
     public val timer: Timer? = null,
+    /** The run was cancelled: it must go no further. */
+    public val cancelled: Boolean = false,
 )
 
 /** What a run's log says about a destructive node's work for one idempotency key. */
@@ -63,6 +65,18 @@ public class Timer(public val at: Instant, public val update: Map<String, Any> =
 
 /** A destructive node's work whose outcome nobody has recorded. */
 public data class UnresolvedEffect(val node: String, val key: String)
+
+/** What [EventLogCheckpointSaver.recordCancel] found. */
+@InternalDurableApi public enum class CancelRecord {
+    /** The cancellation was appended to the log. */
+    RECORDED,
+
+    /** The log already says the run was cancelled. */
+    ALREADY,
+
+    /** The run was never submitted, or has finished: there is nothing to cancel. */
+    ENDED,
+}
 
 /**
  * What a run's log says about delivering a signal to it, as read up to
@@ -172,7 +186,29 @@ public class EventLogCheckpointSaver<S : AgentState>(
             finished = latest == null && folded.released.isNotEmpty(),
             wakeUpdate = latest?.let { folded.wakes[it.id()] }?.let { read(it.value) },
             timer = latest?.let { folded.timers[it.id()] }?.let { Timer(it.at, read(it.update.value)) },
+            cancelled = folded.cancelled,
         )
+    }
+
+    /**
+     * Records that the run is cancelled, by appending to its log from outside: a worker that
+     * still holds the run has its next write rejected, as if it had lost the run. It does not
+     * change what this instance holds. See [CancelRecord] for what it says.
+     */
+    @InternalDurableApi public fun recordCancel(runId: String, reason: String?): CancelRecord {
+        repeat(CANCEL_ATTEMPTS) {
+            val folded = load(runId)
+            if (folded.cancelled) return CancelRecord.ALREADY
+            // Never submitted, or finished: there is nothing left to cancel.
+            if (folded.nextSeq == 0L || folded.current.isEmpty() && folded.released.isNotEmpty()) return CancelRecord.ENDED
+            try {
+                store.append(runId, folded.nextSeq, listOf(NewEvent(Kind.RUN_CANCELLED, payload = "$CANCEL_FORMAT\n${reason.orEmpty()}")))
+                return CancelRecord.RECORDED
+            } catch (e: ConcurrencyException) {
+                // A worker wrote in between: look again.
+            }
+        }
+        throw ConcurrencyException("run $runId: its log kept changing while cancelling it")
     }
 
     private fun claimLog(runId: String, epoch: Long, owner: String): Folded {
@@ -599,6 +635,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         val woken: Boolean,
         val effects: MutableMap<String, EffectEntry>,
         val depths: MutableMap<String, Int>,
+        val cancelled: Boolean,
     )
 
     /** [update] is null while the outcome is unknown. */
@@ -626,6 +663,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         var woken = false
         val effects = HashMap<String, EffectEntry>()
         val depths = HashMap<String, Int>()
+        var cancelled = false
         for (e in events) {
             when (e.kind) {
                 Kind.CHECKPOINT_SAVED -> {
@@ -689,6 +727,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
                     // A node that interrupts again after a wake pauses anew: that wake is used up.
                     wakes.remove(parts.fields[1])
                 }
+                Kind.RUN_CANCELLED -> cancelled = true
                 Kind.RUN_FAILED -> {
                     val parts = parts(e, headsOnly, count = 3)
                     check(parts.fields[0] == FAILURE_FORMAT) { "run ${e.runId} #${e.seq}: unknown failure format ${parts.fields[0]}" }
@@ -698,7 +737,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
             }
         }
         val nextSeq = events.lastOrNull()?.let { it.seq + 1 } ?: 0
-        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken, effects, depths)
+        return Folded(nextSeq, current, released, results, claim, wakes, timers, failures, signals, woken, effects, depths, cancelled)
     }
 
     /** A payload's leading lines, and its last part, which is read only when needed. */
@@ -842,6 +881,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         const val INPUT_FORMAT = "in1"
         const val CLAIM_FORMAT = "claim1"
         const val WAKE_FORMAT = "wake1"
+        const val CANCEL_FORMAT = "cancel1"
         const val TIMER_FORMAT = "timer1"
         const val FAILURE_FORMAT = "fail1"
         const val SIGNAL_FORMAT = "sig1"
@@ -853,6 +893,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         const val GIVEN_UP = "final"
 
         const val CLAIM_ATTEMPTS = 20
+        const val CANCEL_ATTEMPTS = 20
 
         /** Enough for a checkpoint's header lines unless node names are very long. */
         const val HEAD_LENGTH = 300

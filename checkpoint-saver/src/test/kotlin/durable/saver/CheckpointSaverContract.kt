@@ -14,6 +14,7 @@ import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 data class Hit(val title: String, val score: Double) : Serializable
 
@@ -137,6 +138,36 @@ abstract class CheckpointSaverContract {
 
         assertFailsWith<ConcurrencyException> { old.put(config("r"), checkpoint("c")) }
         assertEquals(log, store.read("r"))
+    }
+
+    @Test
+    fun `a cancelled run is told so on the next claim, and a writer that held it is rejected`() {
+        val holder = saver()
+        holder.submit("r", emptyMap())
+        holder.claim("r", 1, "w")
+        holder.put(config("r"), checkpoint("a"))
+
+        assertEquals(CancelRecord.RECORDED, saver().recordCancel("r", "withdrawn"))
+        assertEquals(CancelRecord.ALREADY, saver().recordCancel("r", null))
+        val log = store.read("r")
+
+        assertFailsWith<ConcurrencyException> { holder.put(config("r"), checkpoint("b")) }
+        assertEquals(log, store.read("r"), "the old holder wrote nothing")
+        assertTrue(saver().claim("r", 2, "x").cancelled)
+    }
+
+    @Test
+    fun `a run that was never submitted, or has finished, has nothing to cancel`() {
+        val s = saver()
+        assertEquals(CancelRecord.ENDED, s.recordCancel("nobody", null))
+        assertEquals(0, store.nextSeq("nobody"), "and nothing was written")
+
+        s.submit("r", emptyMap())
+        s.claim("r", 1, "w")
+        s.put(config("r"), checkpoint("a"))
+        s.release(config("r"))
+        assertEquals(CancelRecord.ENDED, saver().recordCancel("r", null))
+        assertFalse(saver().claim("r", 2, "x").cancelled)
     }
 
     @Test

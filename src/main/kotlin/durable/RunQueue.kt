@@ -3,10 +3,15 @@ package durable
 /**
  * [RUNNABLE] waits for a worker, perhaps not before a delay is over. [RUNNING]
  * has one, until its lease expires. [WAITING] is paused until woken, and
- * [SLEEPING] until woken or until its time comes. [DONE] and [FAILED] have
- * ended; a failed run can be woken to try again.
+ * [SLEEPING] until woken or until its time comes. [DONE], [FAILED] and [CANCELLED]
+ * have ended; a failed run can be woken to try again, the others are final.
  */
-public enum class RunStatus { RUNNABLE, RUNNING, WAITING, SLEEPING, DONE, FAILED }
+public enum class RunStatus {
+    RUNNABLE, RUNNING, WAITING, SLEEPING, DONE, FAILED,
+
+    /** Ended on request, by [RunQueue.cancel]. Final: it is never woken or claimed again. */
+    CANCELLED,
+}
 
 public data class RunInfo(
     val runId: String,
@@ -70,6 +75,15 @@ public interface RunQueue {
      * must pass [requireStorable].
      */
     public fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean
+
+    /**
+     * Ends a run that has not ended, whatever it is doing: it becomes [RunStatus.CANCELLED], is never
+     * claimed or woken again, and keeps [reason] as its error (which must pass [requireStorable]).
+     * A worker that has it can no longer heartbeat or finish it. False, changing nothing, if the
+     * run is unknown, [RunStatus.DONE] or already [RunStatus.CANCELLED]. A [RunStatus.FAILED] run
+     * can be cancelled, which closes it.
+     */
+    public fun cancel(runId: String, reason: String? = null): Boolean
 
     /** Makes a waiting, sleeping or failed run runnable at once. False, changing nothing, otherwise. */
     public fun wake(runId: String): Boolean

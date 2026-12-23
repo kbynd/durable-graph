@@ -33,6 +33,7 @@ public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
 	public static final field HELD Ljava/lang/String;
 	public fun <init> (Ljavax/sql/DataSource;)V
 	public fun backlog ()Ldurable/Backlog;
+	public fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
 	public fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;
 	public fun finish (Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;J)Z
 	public fun get (Ljava/lang/String;)Ldurable/RunInfo;

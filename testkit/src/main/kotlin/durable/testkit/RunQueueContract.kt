@@ -246,6 +246,50 @@ abstract class RunQueueContract {
     }
 
     @Test
+    fun `cancelling ends a run that has not ended, whatever it is doing, for good`() {
+        val q = newQueue()
+        // Waiting for a worker, paused, sleeping, failed: none of them can be claimed or woken after.
+        for (status in listOf(RunStatus.RUNNABLE, RunStatus.WAITING, RunStatus.SLEEPING, RunStatus.FAILED)) {
+            val id = status.name
+            q.submit(id)
+            if (status != RunStatus.RUNNABLE) q.finish(q.claimOne(), status)
+            assertTrue(q.cancel(id, "no longer wanted: 'é'"), id)
+            val info = q.get(id)!!
+            assertEquals(RunStatus.CANCELLED, info.status, id)
+            assertNull(info.owner)
+            assertEquals("no longer wanted: 'é'", info.error)
+            assertFalse(q.wake(id), "a cancelled run is not woken: $id")
+            assertFalse(q.cancel(id), "nor cancelled twice: $id")
+        }
+        assertEquals(emptyList(), q.claim("w", LONG, 10), "and never claimed")
+        assertEquals(0, q.backlog().due)
+    }
+
+    @Test
+    fun `cancelling a run that a worker has takes it away from the worker`() {
+        val q = newQueue()
+        q.submit("CANCEL_RUNNING")
+        val lease = q.claimOne()
+        assertTrue(q.cancel("CANCEL_RUNNING"))
+        assertEquals(RunStatus.CANCELLED, q.get("CANCEL_RUNNING")!!.status)
+        assertFalse(q.heartbeat(lease, LONG))
+        assertFalse(q.finish(lease, RunStatus.DONE))
+        assertFalse(q.handBack(lease, 0, "not now"))
+        assertEquals(RunStatus.CANCELLED, q.get("CANCEL_RUNNING")!!.status)
+        assertEquals(emptyList(), q.claim("x", LONG, 10))
+    }
+
+    @Test
+    fun `a run that is done, or unknown, is not cancelled`() {
+        val q = newQueue()
+        q.submit("d")
+        q.finish(q.claimOne(), RunStatus.DONE)
+        assertFalse(q.cancel("d"))
+        assertEquals(RunStatus.DONE, q.get("d")!!.status)
+        assertFalse(q.cancel("unknown"))
+    }
+
+    @Test
     fun `waking makes a waiting or failed run runnable, once`() {
         val q = newQueue()
         for (status in listOf(RunStatus.WAITING, RunStatus.FAILED)) {

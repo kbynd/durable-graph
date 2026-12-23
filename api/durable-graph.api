@@ -306,6 +306,7 @@ public final class durable/InMemoryRunQueue : durable/RunQueue {
 	public fun <init> (Lkotlin/jvm/functions/Function0;)V
 	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun backlog ()Ldurable/Backlog;
+	public fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
 	public fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;
 	public fun finish (Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;J)Z
 	public fun get (Ljava/lang/String;)Ldurable/RunInfo;
@@ -330,6 +331,7 @@ public final class durable/Kind : java/lang/Enum {
 	public static final field NODE_FAILED Ldurable/Kind;
 	public static final field NODE_RESULT Ldurable/Kind;
 	public static final field NODE_SCHEDULED Ldurable/Kind;
+	public static final field RUN_CANCELLED Ldurable/Kind;
 	public static final field RUN_CLAIMED Ldurable/Kind;
 	public static final field RUN_COMPLETED Ldurable/Kind;
 	public static final field RUN_FAILED Ldurable/Kind;
@@ -464,6 +466,8 @@ public final class durable/RunInfo {
 
 public abstract interface class durable/RunQueue {
 	public abstract fun backlog ()Ldurable/Backlog;
+	public abstract fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
+	public static synthetic fun cancel$default (Ldurable/RunQueue;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 	public abstract fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;
 	public static synthetic fun claim$default (Ldurable/RunQueue;Ljava/lang/String;JILjava/util/Set;ILjava/lang/Object;)Ljava/util/List;
 	public abstract fun finish (Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;J)Z
@@ -478,12 +482,14 @@ public abstract interface class durable/RunQueue {
 }
 
 public final class durable/RunQueue$DefaultImpls {
+	public static synthetic fun cancel$default (Ldurable/RunQueue;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 	public static synthetic fun claim$default (Ldurable/RunQueue;Ljava/lang/String;JILjava/util/Set;ILjava/lang/Object;)Ljava/util/List;
 	public static synthetic fun finish$default (Ldurable/RunQueue;Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;JILjava/lang/Object;)Z
 	public static fun statuses (Ldurable/RunQueue;Ljava/util/Collection;)Ljava/util/Map;
 }
 
 public final class durable/RunStatus : java/lang/Enum {
+	public static final field CANCELLED Ldurable/RunStatus;
 	public static final field DONE Ldurable/RunStatus;
 	public static final field FAILED Ldurable/RunStatus;
 	public static final field RUNNABLE Ldurable/RunStatus;

@@ -37,6 +37,11 @@ public enum class Kind {
     /** A node threw, and the run is to be retried or given up. */
     RUN_FAILED,
     /**
+     * The run was cancelled. Appended before the queue says so, so that a worker still going,
+     * which cannot be stopped, is rejected at its next write. Nothing may follow it but a claim.
+     */
+    RUN_CANCELLED,
+    /**
      * A step of a destructive node's work: it is about to call out, it did, or it
      * is known not to have. Written before the call, so that a crash leaves a trace.
      */

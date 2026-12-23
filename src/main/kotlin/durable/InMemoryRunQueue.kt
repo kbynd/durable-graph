@@ -68,6 +68,15 @@ public class InMemoryRunQueue(private val clock: () -> Long = System::currentTim
     }
 
     @Synchronized
+    override fun cancel(runId: String, reason: String?): Boolean {
+        requireStorable(runId, listOf(NewEvent(Kind.NODE_FAILED, payload = reason)))
+        val entry = runs[runId] ?: return false
+        if (entry.info.status == RunStatus.DONE || entry.info.status == RunStatus.CANCELLED) return false
+        entry.info = entry.info.copy(status = RunStatus.CANCELLED, owner = null, attempts = 0, error = reason)
+        return true
+    }
+
+    @Synchronized
     override fun wake(runId: String): Boolean {
         val entry = runs[runId] ?: return false
         if (entry.info.status !in WAKEABLE) return false
