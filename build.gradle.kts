@@ -16,6 +16,18 @@ allprojects {
             compilerOptions.optIn.add("durable.InternalDurableApi")
         }
     }
+
+    // CI runs the tests on another JDK with -PtestJdk=21. The code is still compiled for 17.
+    val testJdk = providers.gradleProperty("testJdk")
+    if (testJdk.isPresent) {
+        tasks.withType<Test>().configureEach {
+            javaLauncher.set(
+                project.extensions.getByType<JavaToolchainService>().launcherFor {
+                    languageVersion.set(JavaLanguageVersion.of(testJdk.get().toInt()))
+                }
+            )
+        }
+    }
 }
 
 repositories {
