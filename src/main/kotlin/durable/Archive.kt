@@ -9,21 +9,21 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /** The log was moved to the archive: it can be read, and nothing more can be written to it. */
-class LogArchivedException(logId: String) : ConcurrencyException("log $logId was archived and is read-only")
+public class LogArchivedException(logId: String) : ConcurrencyException("log $logId was archived and is read-only")
 
 /** A store that can swap a whole log for one marker, in one step. What [ArchivingStore] needs. */
-interface ArchivableStore : ErasableStore {
+public interface ArchivableStore : ErasableStore {
     /**
      * Replaces every event of [logId] itself, not its subgraphs', by [marker] at seq 0,
      * atomically, if the log is at [ifNextSeq] and not empty. Returns false if it is not.
      * Throws [LogErasedException] if the log was erased for ever. Appends that run at the same time
      * either come first, so that this returns false, or are rejected.
      */
-    fun collapse(logId: String, ifNextSeq: Long, marker: NewEvent): Boolean
+    public fun collapse(logId: String, ifNextSeq: Long, marker: NewEvent): Boolean
 }
 
 /** What [ArchivingStore.archive] did to one log. */
-enum class ArchiveOutcome {
+public enum class ArchiveOutcome {
     ARCHIVED,
 
     /** It had been archived already. */
@@ -103,10 +103,10 @@ internal object ArchiveCodec {
 }
 
 /** An archived log's blob is not there. */
-class ArchiveMissingException(val key: String) : RuntimeException("archive $key is missing")
+public class ArchiveMissingException(public val key: String) : RuntimeException("archive $key is missing")
 
 /** An archived log's blob is not what was written. */
-class ArchiveCorruptException(val key: String) : RuntimeException("archive $key is corrupt: its contents changed")
+public class ArchiveCorruptException(public val key: String) : RuntimeException("archive $key is corrupt: its contents changed")
 
 /**
  * Moves whole logs that are no longer in use out of the database, into a [BlobStore], and
@@ -125,7 +125,7 @@ class ArchiveCorruptException(val key: String) : RuntimeException("archive $key 
  * Put this under [BlobOffloadingStore], not over it, so that the archive holds the references and
  * not the payloads. Every process that reads the log must read it through this store.
  */
-class ArchivingStore<S>(
+public class ArchivingStore<S>(
     private val log: S,
     private val blobs: BlobStore,
     /** How many archived logs are kept decoded in memory. */
@@ -220,7 +220,7 @@ class ArchivingStore<S>(
      * Moves [logId]'s events to the archive. Not its subgraphs': see [archiveRun]. With
      * [ifNextSeq], does nothing unless the log is still at that position.
      */
-    fun archive(logId: String, ifNextSeq: Long? = null): ArchiveOutcome {
+    public fun archive(logId: String, ifNextSeq: Long? = null): ArchiveOutcome {
         val position = log.nextSeq(logId)
         if (position == 0L) return ArchiveOutcome.EMPTY
         if (ifNextSeq != null && position != ifNextSeq) {
@@ -246,7 +246,7 @@ class ArchivingStore<S>(
      * Archives [runId] and its subgraphs' logs, the run's own last, so that a run cut short
      * is still found by its own log. Returns the outcome for the run's own log.
      */
-    fun archiveRun(runId: String, ifNextSeq: Long? = null): ArchiveOutcome {
+    public fun archiveRun(runId: String, ifNextSeq: Long? = null): ArchiveOutcome {
         log.runIds(runId + SUBGRAPH_MARK).forEach { archive(it) }
         return archive(runId, ifNextSeq)
     }

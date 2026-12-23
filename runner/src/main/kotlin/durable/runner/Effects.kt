@@ -18,22 +18,22 @@ import java.util.concurrent.CompletionException
  * a card or sending a message, may be tried again after it throws. Chosen for
  * each such node: there is no default, and none is inherited from the runner.
  */
-sealed interface EffectRetry {
+public sealed interface EffectRetry {
     /** The node is never tried again after it throws. The run fails. */
-    object Never : EffectRetry
+    public object Never : EffectRetry
 
     /** The node is tried again as [policy] says, and by no other policy. */
-    class With(val policy: RetryPolicy) : EffectRetry
+    public class With(public val policy: RetryPolicy) : EffectRetry
 
     /**
      * The node is tried again as the runner's own [Runner]`.retry` says. Choose it
      * only when running the node again is as safe as running any other.
      */
-    object SameAsGlobal : EffectRetry
+    public object SameAsGlobal : EffectRetry
 }
 
 /** What to do with a node that was started and never recorded as finished or not. */
-enum class UnknownOutcome {
+public enum class UnknownOutcome {
     /**
      * Call it again with the same idempotency key. Only if the system called
      * treats a repeated key as the same request.
@@ -57,11 +57,11 @@ enum class UnknownOutcome {
  * finished: the process died, or the node threw an error that does not say whether
  * the work happened.
  */
-class Effect(
-    val retry: EffectRetry,
-    val ifOutcomeUnknown: UnknownOutcome,
+public class Effect(
+    public val retry: EffectRetry,
+    public val ifOutcomeUnknown: UnknownOutcome,
 ) {
-    override fun toString() = "retry=${
+    override fun toString(): String = "retry=${
         when (retry) {
             EffectRetry.Never -> "never"
             is EffectRetry.With -> "its own policy"
@@ -76,24 +76,24 @@ class Effect(
  * counted as never started and [Effect.retry] applies. Any other exception leaves
  * the outcome unknown.
  */
-class EffectNotPerformed(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+public class EffectNotPerformed(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 /** What an effect node threw, with the [effect] that says whether the run is tried again. */
-class EffectFailure(val node: String, val effect: Effect, cause: Throwable) :
+public class EffectFailure(public val node: String, public val effect: Effect, cause: Throwable) :
     RuntimeException("destructive node $node failed: ${cause.message}", cause)
 
 /** An effect node was about to run again, and its log does not say whether it did its work the last time. */
-class EffectOutcomeUnknown(val node: String, val key: String, val pause: Boolean) : RuntimeException(
+public class EffectOutcomeUnknown(public val node: String, public val key: String, public val pause: Boolean) : RuntimeException(
     "the outcome of destructive node $node is unknown (key $key): it was started and never recorded as finished",
 )
 
 /** What a person found out about work whose outcome was unknown. See [Runner.resolveEffect]. */
-sealed interface EffectResolution {
+public sealed interface EffectResolution {
     /** It did not happen: the node runs again, with the same key. */
-    object NotDone : EffectResolution
+    public object NotDone : EffectResolution
 
     /** It happened. The run goes on as if the node returned [update], without calling it. */
-    class Done(val update: Map<String, Any>) : EffectResolution
+    public class Done(public val update: Map<String, Any>) : EffectResolution
 }
 
 /**
@@ -121,7 +121,7 @@ sealed interface EffectResolution {
  * be recorded, the work is done and its outcome stays unknown. Not for work
  * that is to be undone by another node: that is a saga, which this is not.
  */
-fun <S : AgentState> EventLogCheckpointSaver<S>.effect(
+public fun <S : AgentState> EventLogCheckpointSaver<S>.effect(
     name: String,
     effect: Effect,
     action: AsyncNodeActionWithConfig<S>,

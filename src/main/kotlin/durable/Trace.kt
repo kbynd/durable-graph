@@ -4,7 +4,7 @@ package durable
  * The causal DAG as an adjacency list: each NODE_COMPLETED / NODE_FAILED event
  * already lists the seqs of its parents, so the trace is just the log read backwards.
  */
-class Trace(events: List<WorkflowEvent>) {
+internal class Trace(events: List<WorkflowEvent>) {
     private val bySeq: Map<Long, WorkflowEvent> = events
         .filter { it.kind == Kind.RUN_STARTED || it.kind == Kind.NODE_COMPLETED || it.kind == Kind.NODE_FAILED }
         .associateBy { it.seq }

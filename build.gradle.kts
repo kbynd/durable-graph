@@ -1,5 +1,20 @@
 plugins {
     kotlin("jvm") version "2.2.21"
+    `java-library`
+    `maven-publish`
+    signing
+}
+
+allprojects {
+    group = "io.github.kbynd"
+    version = rootProject.property("version") as String
+
+    // The library's own modules share helpers that outsiders must opt in to use.
+    pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            compilerOptions.optIn.add("durable.InternalDurableApi")
+        }
+    }
 }
 
 repositories {
@@ -20,4 +35,108 @@ kotlin {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// ---- Publishing -------------------------------------------------------------
+//
+// Published: core (this project) and the modules below. Not published: testkit
+// (it bundles a Postgres binary for one platform), model-tests, spikes, examples.
+val published = setOf(
+    "trace-langgraph4j", "store-postgres", "checkpoint-saver", "runner",
+    "adk-session", "graph-context", "otel",
+)
+
+fun Project.configurePublishing() {
+    apply(plugin = "maven-publish")
+    apply(plugin = "signing")
+
+    // Only what a published module exposes is public: say so in the code.
+    pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
+        extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
+            explicitApi()
+        }
+    }
+
+    pluginManager.withPlugin("java-library") {
+        extensions.configure<JavaPluginExtension> {
+            withSourcesJar()
+            withJavadocJar()
+        }
+    }
+
+    val artifact = if (this == rootProject) "durable-graph" else "durable-graph-${name}"
+    extensions.configure<BasePluginExtension> { archivesName.set(artifact) }
+
+    extensions.configure<PublishingExtension> {
+        publications {
+            create<MavenPublication>("maven") {
+                artifactId = artifact
+                pluginManager.withPlugin("java-library") { from(components["java"]) }
+                pom {
+                    name.set(artifact)
+                    description.set(
+                        "Causal trace, durable event log and context layers for LangGraph4j graphs.",
+                    )
+                    url.set("https://github.com/kbynd/durable-graph")
+                    licenses {
+                        license {
+                            name.set("The Apache License, Version 2.0")
+                            url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                        }
+                    }
+                    developers {
+                        developer {
+                            id.set("kbynd")
+                            name.set("kbynd")
+                            url.set("https://github.com/kbynd")
+                        }
+                    }
+                    scm {
+                        url.set("https://github.com/kbynd/durable-graph")
+                        connection.set("scm:git:https://github.com/kbynd/durable-graph.git")
+                        developerConnection.set("scm:git:ssh://git@github.com/kbynd/durable-graph.git")
+                    }
+                    issueManagement {
+                        system.set("GitHub")
+                        url.set("https://github.com/kbynd/durable-graph/issues")
+                    }
+                }
+            }
+        }
+        repositories {
+            // ./gradlew publishAllPublicationsToLocalRepository: a look at what would be uploaded.
+            maven {
+                name = "local"
+                url = uri(rootProject.layout.buildDirectory.dir("repo"))
+            }
+            // Release builds (see .github/workflows/release.yml) publish here.
+            val token = System.getenv("GITHUB_TOKEN")
+            if (token != null) {
+                maven {
+                    name = "GitHubPackages"
+                    url = uri("https://maven.pkg.github.com/kbynd/durable-graph")
+                    credentials {
+                        username = System.getenv("GITHUB_ACTOR")
+                        password = token
+                    }
+                }
+            }
+        }
+    }
+
+    // Signed only when a key is supplied (ORG_GRADLE_PROJECT_signingKey and
+    // ORG_GRADLE_PROJECT_signingPassword), so a plain build needs no GPG.
+    extensions.configure<SigningExtension> {
+        val key = findProperty("signingKey") as String?
+        isRequired = false
+        if (key != null) {
+            useInMemoryPgpKeys(key, findProperty("signingPassword") as String?)
+            sign(extensions.getByType<PublishingExtension>().publications["maven"])
+        }
+    }
+}
+
+configurePublishing()
+subprojects {
+    if (name in published) configurePublishing()
 }

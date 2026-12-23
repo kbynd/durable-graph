@@ -27,7 +27,7 @@ private const val IDEMPOTENCY_KEY = "durable.idempotencyKey"
  * The [TraceSteps.idempotencyKey] of the running step, in a node of a graph
  * traced with [addTracing]. Empty if the run has no thread id.
  */
-fun RunnableConfig.idempotencyKey(): Optional<String> = metadata(IDEMPOTENCY_KEY).map { it as String }
+public fun RunnableConfig.idempotencyKey(): Optional<String> = metadata(IDEMPOTENCY_KEY).map { it as String }
 
 /**
  * Adds a trace to a graph without changing its nodes. Predecessors are read from
@@ -46,7 +46,7 @@ fun RunnableConfig.idempotencyKey(): Optional<String> = metadata(IDEMPOTENCY_KEY
  *
  * Returns the edges it read.
  */
-fun <S : AgentState> StateGraph<S>.addTracing(): GraphDef {
+public fun <S : AgentState> StateGraph<S>.addTracing(): GraphDef {
     require(TRACE_KEY in channels()) { "The graph's schema needs TRACE_KEY to traceChannel()" }
     val (nodes, edges) = parts()
     val children = nodes.elements.filterIsInstance<SubStateGraphNode<S>>()

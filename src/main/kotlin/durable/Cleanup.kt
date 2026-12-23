@@ -9,7 +9,7 @@ import java.time.Instant
  * which is the default: nothing is erased by age unless a period is set. A period
  * applies to conversations that were recorded before it was set, too.
  */
-data class Retention(
+public data class Retention(
     val anonymous: Duration? = null,
     val known: Duration? = null,
     /** Whether a run paused until someone wakes it may be erased. */
@@ -21,7 +21,7 @@ data class Retention(
 }
 
 /** What one [Cleanup.run] did. */
-data class CleanupReport(
+public data class CleanupReport(
     val erased: Int,
     /** Quiet long enough by the registry, but still in use, so kept. */
     val kept: Int,
@@ -41,8 +41,8 @@ data class CleanupReport(
  * stays recorded and is dealt with again, so it **may be called more than once** for one
  * conversation and must not mind.
  */
-fun interface ErasureListener {
-    fun erased(conversation: Conversation)
+public fun interface ErasureListener {
+    public fun erased(conversation: Conversation)
 }
 
 /**
@@ -67,7 +67,7 @@ fun interface ErasureListener {
  * application keeps elsewhere, give an [ErasureListener]. Backups, application logs, and
  * what you do not delete there are not reached.
  */
-class Cleanup(
+public class Cleanup(
     private val store: ErasableStore,
     private val conversations: ConversationRegistry,
     private val queue: RunQueue? = null,
@@ -80,7 +80,7 @@ class Cleanup(
     private val listener: ErasureListener = ErasureListener {},
 ) {
     /** Deals with up to [limit] conversations that have been quiet for their retention period. */
-    fun run(limit: Int = 1_000): CleanupReport {
+    public fun run(limit: Int = 1_000): CleanupReport {
         require(limit > 0) { "limit must be positive" }
         val now = clock.instant()
         val anonymousCutoff = retention.anonymous?.let { now - it }
@@ -110,7 +110,7 @@ class Cleanup(
      * runs to its end. Returns how many conversations were erased. If it throws,
      * call it again.
      */
-    fun erase(subject: Subject): Int {
+    public fun erase(subject: Subject): Int {
         val theirs = conversations.of(subject).sortedBy { it.shared }
         theirs.forEach { remove(it, ifNextSeq = null) }
         return theirs.size

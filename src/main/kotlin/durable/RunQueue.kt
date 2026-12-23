@@ -6,9 +6,9 @@ package durable
  * [SLEEPING] until woken or until its time comes. [DONE] and [FAILED] have
  * ended; a failed run can be woken to try again.
  */
-enum class RunStatus { RUNNABLE, RUNNING, WAITING, SLEEPING, DONE, FAILED }
+public enum class RunStatus { RUNNABLE, RUNNING, WAITING, SLEEPING, DONE, FAILED }
 
-data class RunInfo(
+public data class RunInfo(
     val runId: String,
     val status: RunStatus,
     /** Who has the run, while it is [RunStatus.RUNNING]. */
@@ -25,10 +25,10 @@ data class RunInfo(
  * [dueForMillis] is how long the run was due before it was claimed, by the queue's clock: a delay
  * the run was held back for on purpose is not part of it.
  */
-data class Lease(val runId: String, val owner: String, val epoch: Long, val attempt: Int, val dueForMillis: Long = 0)
+public data class Lease(val runId: String, val owner: String, val epoch: Long, val attempt: Int, val dueForMillis: Long = 0)
 
 /** Runs that are due and not claimed, and how long the one waiting longest has been due. */
-data class Backlog(val due: Int, val oldestDueForMillis: Long)
+public data class Backlog(val due: Int, val oldestDueForMillis: Long)
 
 /**
  * Which runs need a worker, and who has them. Unlike the event log this changes
@@ -37,22 +37,22 @@ data class Backlog(val due: Int, val oldestDueForMillis: Long)
  *
  * Leases are timed by the queue's own clock, so workers' clocks do not matter.
  */
-interface RunQueue {
+public interface RunQueue {
     /** Adds a runnable run. False, changing nothing, if the queue already has it. */
-    fun submit(runId: String): Boolean
+    public fun submit(runId: String): Boolean
 
     /**
      * Gives [owner] up to [limit] runs that are runnable or sleeping and due,
      * or whose lease has expired, longest due first. No two callers get the same run. Runs in
      * [excluding] are left alone.
      */
-    fun claim(owner: String, leaseMillis: Long, limit: Int, excluding: Set<String> = emptySet()): List<Lease>
+    public fun claim(owner: String, leaseMillis: Long, limit: Int, excluding: Set<String> = emptySet()): List<Lease>
 
     /**
      * Extends a lease. False if it no longer holds: the run was claimed again or
      * finished. An expired lease that nobody else has claimed can be extended.
      */
-    fun heartbeat(lease: Lease, leaseMillis: Long): Boolean
+    public fun heartbeat(lease: Lease, leaseMillis: Long): Boolean
 
     /**
      * Ends a lease, leaving the run in any status but [RunStatus.RUNNING]. A
@@ -60,7 +60,7 @@ interface RunQueue {
      * [delayMillis]; other statuses take no delay. False, changing nothing, if
      * the lease no longer holds. [error] must pass [requireStorable].
      */
-    fun finish(lease: Lease, status: RunStatus, error: String? = null, delayMillis: Long = 0): Boolean
+    public fun finish(lease: Lease, status: RunStatus, error: String? = null, delayMillis: Long = 0): Boolean
 
     /**
      * Ends a lease without having worked on the run: it is runnable again, but
@@ -69,30 +69,30 @@ interface RunQueue {
      * holds. [reason] is kept as the run's error until it is next claimed, and
      * must pass [requireStorable].
      */
-    fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean
+    public fun handBack(lease: Lease, delayMillis: Long, reason: String): Boolean
 
     /** Makes a waiting, sleeping or failed run runnable at once. False, changing nothing, otherwise. */
-    fun wake(runId: String): Boolean
+    public fun wake(runId: String): Boolean
 
-    fun get(runId: String): RunInfo?
+    public fun get(runId: String): RunInfo?
 
     /**
      * The runs [claim] would give out now, and how long the longest waiting has been
      * due. A run whose lease has expired counts. It may be slow on a large queue:
      * ask now and then, not for every run.
      */
-    fun backlog(): Backlog
+    public fun backlog(): Backlog
 
     /** The status of each of [runIds] that the queue has. */
-    fun statuses(runIds: Collection<String>): Map<String, RunStatus> =
+    public fun statuses(runIds: Collection<String>): Map<String, RunStatus> =
         runIds.mapNotNull { id -> get(id)?.let { id to it.status } }.toMap()
 
     /** Forgets a run, whatever its status: a worker that has it can no longer finish it. False if unknown. */
-    fun remove(runId: String): Boolean
+    public fun remove(runId: String): Boolean
 }
 
 /** The checks every queue makes on [RunQueue.finish]. */
-fun requireFinishable(status: RunStatus, delayMillis: Long) {
+@InternalDurableApi public fun requireFinishable(status: RunStatus, delayMillis: Long) {
     require(status != RunStatus.RUNNING) { "a run cannot be finished as running" }
     require(delayMillis >= 0) { "a delay cannot be negative" }
     require(delayMillis == 0L || status == RunStatus.RUNNABLE || status == RunStatus.SLEEPING) {

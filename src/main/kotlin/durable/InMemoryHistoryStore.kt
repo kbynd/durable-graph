@@ -3,7 +3,7 @@ package durable
 import java.util.concurrent.ConcurrentHashMap
 
 /** For tests and single-process use. Same contract as any durable store. */
-class InMemoryHistoryStore(
+public class InMemoryHistoryStore(
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : ArchivableStore, RunCatalog, HeadReading {

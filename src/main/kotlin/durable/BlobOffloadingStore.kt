@@ -5,10 +5,10 @@ import java.time.Duration
 import java.util.UUID
 
 /** A payload's blob is not there. It was erased or removed, or the blob store lost it. */
-class BlobMissingException(val key: String) : RuntimeException("blob $key is missing")
+public class BlobMissingException(public val key: String) : RuntimeException("blob $key is missing")
 
 /** A payload's blob is not what was written. */
-class BlobCorruptException(val key: String, why: String) : RuntimeException("blob $key is corrupt: $why")
+public class BlobCorruptException(public val key: String, why: String) : RuntimeException("blob $key is corrupt: $why")
 
 /**
  * Keeps payloads of [threshold] characters or more in a [BlobStore], and a short
@@ -30,7 +30,7 @@ class BlobCorruptException(val key: String, why: String) : RuntimeException("blo
  * [threshold] for every process that shares the log, or none of them reads it
  * wrongly but a node may be given a larger payload than it expected.
  */
-class BlobOffloadingStore<S>(
+public class BlobOffloadingStore<S>(
     private val log: S,
     private val blobs: BlobStore,
     /** Payloads at least this long, in characters, are offloaded. At least [MIN_THRESHOLD]. */
@@ -114,7 +114,7 @@ class BlobOffloadingStore<S>(
      * least [olderThan] old, such as those left by a writer that stopped between upload and
      * append. [olderThan] must be longer than any append takes. Returns how many were removed.
      */
-    fun removeOrphans(runId: String, olderThan: Duration): Int {
+    public fun removeOrphans(runId: String, olderThan: Duration): Int {
         val family = logFamily(runId)
         val referenced = HashSet<String>()
         (listOf(family) + log.runIds(family + SUBGRAPH_MARK)).forEach { id ->
@@ -152,12 +152,12 @@ class BlobOffloadingStore<S>(
         }
     }
 
-    companion object {
+    public companion object {
         /** How much of a payload its reference holds, in code points. The checkpoint saver reads this much of each event. */
-        const val HEAD = 300
+        internal const val HEAD = 300
 
         /** A reference is about [HEAD] characters and a key, so a payload shorter than this gains nothing. */
-        const val MIN_THRESHOLD = 1_000
+        public const val MIN_THRESHOLD: Int = 1_000
 
         private const val MAGIC = "blob1\n"
         private const val SUBGRAPH_MARK = "_subgraph_"

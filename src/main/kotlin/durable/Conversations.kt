@@ -3,17 +3,17 @@ package durable
 import java.time.Instant
 
 /** Whether the application knows who a person is. Each can be kept for a different time. */
-enum class SubjectKind { KNOWN, ANONYMOUS }
+public enum class SubjectKind { KNOWN, ANONYMOUS }
 
 /** Whose data a conversation is. [id] is the application's: a user id, or one it made up for a visitor. */
-data class Subject(val kind: SubjectKind, val id: String) {
+public data class Subject(val kind: SubjectKind, val id: String) {
     init {
         require(id.isNotBlank()) { "a subject needs an id" }
     }
 
-    companion object {
-        fun known(id: String) = Subject(SubjectKind.KNOWN, id)
-        fun anonymous(id: String) = Subject(SubjectKind.ANONYMOUS, id)
+    public companion object {
+        public fun known(id: String): Subject = Subject(SubjectKind.KNOWN, id)
+        public fun anonymous(id: String): Subject = Subject(SubjectKind.ANONYMOUS, id)
     }
 }
 
@@ -22,7 +22,7 @@ data class Subject(val kind: SubjectKind, val id: String) {
  * the subject's conversations, such as an ADK user's state. [lastActiveAt] is
  * when it was last known to be in use: the log itself may have newer events.
  */
-data class Conversation(
+public data class Conversation(
     val logId: String,
     val subject: Subject,
     val startedAt: Instant,
@@ -39,28 +39,28 @@ data class Conversation(
  *
  * Times are the callers', and are kept to the millisecond.
  */
-interface ConversationRegistry {
+public interface ConversationRegistry {
     /**
      * Records that [logId] belongs to [subject], unless it is already recorded.
      * Returns the record that now stands, which may name another subject.
      * [logId] must not be a subgraph's: that goes with its run.
      */
-    fun register(logId: String, subject: Subject, at: Instant, shared: Boolean = false): Conversation
+    public fun register(logId: String, subject: Subject, at: Instant, shared: Boolean = false): Conversation
 
-    fun get(logId: String): Conversation?
+    public fun get(logId: String): Conversation?
 
     /** Everything recorded for [subject], oldest first. */
-    fun of(subject: Subject): List<Conversation>
+    public fun of(subject: Subject): List<Conversation>
 
     /** Gives all of [from]'s conversations to [to], as when a visitor signs in. Returns how many. */
-    fun reassign(from: Subject, to: Subject): Int
+    public fun reassign(from: Subject, to: Subject): Int
 
     /**
      * Up to [limit] conversations last active no later than the cutoff for their
      * kind, longest quiet first. A null cutoff selects none of that kind. Each is
      * then held until [holdUntil]: no call with an earlier [now] returns it.
      */
-    fun claimQuiet(
+    public fun claimQuiet(
         now: Instant,
         anonymousCutoff: Instant?,
         knownCutoff: Instant?,
@@ -73,7 +73,7 @@ interface ConversationRegistry {
      * not archived, last active no later than the cutoff for their kind, longest quiet first.
      * Each is held for archiving until [holdUntil], apart from the hold of [claimQuiet].
      */
-    fun claimToArchive(
+    public fun claimToArchive(
         now: Instant,
         anonymousCutoff: Instant?,
         knownCutoff: Instant?,
@@ -82,28 +82,28 @@ interface ConversationRegistry {
     ): List<Conversation>
 
     /** Records that the conversation's log was archived at [at]. [claimToArchive] never returns it again. */
-    fun archived(logId: String, at: Instant)
+    public fun archived(logId: String, at: Instant)
 
     /** Keeps [claimToArchive] from returning the conversation before [until]. */
-    fun holdArchive(logId: String, until: Instant)
+    public fun holdArchive(logId: String, until: Instant)
 
     /** Notes that the conversation was in use at [at]. Never moves its last activity back. */
-    fun active(logId: String, at: Instant)
+    public fun active(logId: String, at: Instant)
 
     /** Keeps [claimQuiet] from returning the conversation before [until]. */
-    fun hold(logId: String, until: Instant)
+    public fun hold(logId: String, until: Instant)
 
-    fun remove(logId: String)
+    public fun remove(logId: String)
 }
 
 /** The checks every registry makes on [ConversationRegistry.register]. */
-fun requireRegistrable(logId: String, subject: Subject) {
+@InternalDurableApi public fun requireRegistrable(logId: String, subject: Subject) {
     requireStorable(logId, listOf(NewEvent(Kind.SIGNAL, payload = subject.id)))
     require(logFamily(logId) == logId) { "$logId is a subgraph's log: register its run" }
 }
 
 /** For tests and single-process use. Same contract as any durable registry. */
-class InMemoryConversationRegistry : ConversationRegistry {
+public class InMemoryConversationRegistry : ConversationRegistry {
     private class Entry(var conversation: Conversation, var heldUntil: Instant, var archiveHeldUntil: Instant = Instant.EPOCH)
 
     private val entries = LinkedHashMap<String, Entry>()

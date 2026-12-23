@@ -15,6 +15,7 @@ import durable.Telemetry
 import durable.saver.ClaimedRun
 import durable.saver.EventLogCheckpointSaver
 import durable.saver.Timer
+import durable.saver.UnresolvedEffect
 import org.bsc.langgraph4j.CompiledGraph
 import org.bsc.langgraph4j.GraphDefinition.END
 import org.bsc.langgraph4j.GraphInput
@@ -40,52 +41,52 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 /** How many steps a worker may take on a run before it must pause or finish, unless [Runner] is told otherwise: LangGraph4j's own limit. */
-const val DEFAULT_STEP_LIMIT = 25
+public const val DEFAULT_STEP_LIMIT: Int = 25
 
-interface RunnerListener {
+public interface RunnerListener {
     /** A run was left [status]. [cause] is why it failed: what the node threw, if a node did. */
-    fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
+    public fun finished(runId: String, status: RunStatus, cause: Throwable?) {}
 
     /**
      * [node] threw [cause]. Called before [retrying] or [finished], which say what becomes
      * of the run. [node] is the node itself, a branch of a parallel group included. Only
      * for graphs traced with `addTracing()`.
      */
-    fun nodeFailed(runId: String, node: String, cause: Throwable) {}
+    public fun nodeFailed(runId: String, node: String, cause: Throwable) {}
 
     /** A node threw [cause], and the run is to be tried again in [delay]. */
-    fun retrying(runId: String, delay: Duration, cause: Throwable) {}
+    public fun retrying(runId: String, delay: Duration, cause: Throwable) {}
 
     /**
      * The runner stopped working on a run without finishing it: another worker has
      * it, or the database failed. It is claimed again once its lease expires.
      */
-    fun abandoned(runId: String, cause: Throwable?) {}
+    public fun abandoned(runId: String, cause: Throwable?) {}
 
     /**
      * The run was left for another runner: it goes on at [node], which this
      * runner's graph does not have.
      */
-    fun handedBack(runId: String, node: String) {}
+    public fun handedBack(runId: String, node: String) {}
 
     /**
      * Called once when the runner starts: its destructive nodes and what each
      * does when it is retried or its outcome is unknown. Empty if it has none.
      */
-    fun effectNodes(effects: Map<String, Effect>) {}
+    public fun effectNodes(effects: Map<String, Effect>) {}
 
     /**
      * A run is waiting for a person to say whether [node]'s work, sent with [key],
      * happened: see [Runner.resolveEffect].
      */
-    fun effectOutcomeUnknown(runId: String, node: String, key: String) {}
+    public fun effectOutcomeUnknown(runId: String, node: String, key: String) {}
 
     /** Looking for work failed; the runner will look again. */
-    fun pollFailed(cause: Throwable) {}
+    public fun pollFailed(cause: Throwable) {}
 }
 
 /** What [Runner.signal] did with a signal. */
-enum class SignalResult {
+public enum class SignalResult {
     /** It was recorded, and the run goes on with its update. */
     DELIVERED,
 
@@ -147,12 +148,12 @@ enum class SignalResult {
  * when it resumes, so the runner checks for them itself and a crash cannot skip
  * one. It does not check the pauses of compiled subgraphs.
  */
-class Runner<S : AgentState>(
+public class Runner<S : AgentState>(
     private val graph: CompiledGraph<S>,
     private val saver: EventLogCheckpointSaver<S>,
     private val store: HistoryStore,
     private val queue: RunQueue,
-    val owner: String = UUID.randomUUID().toString(),
+    public val owner: String = UUID.randomUUID().toString(),
     private val concurrency: Int = 4,
     private val lease: Duration = Duration.ofSeconds(30),
     private val pollEvery: Duration = Duration.ofMillis(500),
@@ -180,7 +181,7 @@ class Runner<S : AgentState>(
      * [nodeRetry]: a destructive node is retried only as its own declaration says,
      * never by [retry].
      */
-    val effects: Map<String, Effect> = emptyMap(),
+    public val effects: Map<String, Effect> = emptyMap(),
     private val timers: TimerPolicy<S>? = null,
     /** What timers are compared with. The queue times delays by its own clock. */
     private val clock: Clock = Clock.systemUTC(),
@@ -245,7 +246,7 @@ class Runner<S : AgentState>(
      * Give the [subject] whose data the run holds, which needs a conversation
      * registry. It is recorded before anything is written.
      */
-    fun submit(runId: String, input: Map<String, Any> = emptyMap(), subject: Subject? = null): Boolean {
+    public fun submit(runId: String, input: Map<String, Any> = emptyMap(), subject: Subject? = null): Boolean {
         if (subject != null) {
             val registry = checkNotNull(conversations) { "recording a subject needs a conversation registry" }
             val holder = registry.register(runId, subject, clock.instant()).subject
@@ -269,7 +270,7 @@ class Runner<S : AgentState>(
      * For something that may be delivered more than once, such as an approval or a
      * webhook, use [signal].
      */
-    fun wake(runId: String, update: Map<String, Any> = emptyMap()): Boolean {
+    public fun wake(runId: String, update: Map<String, Any> = emptyMap()): Boolean {
         // Read first: a claim made after the status is read moves the log on, and the append fails.
         val position = store.nextSeq(runId)
         return when (queue.get(runId)?.status) {
@@ -304,7 +305,7 @@ class Runner<S : AgentState>(
      * Signals are not kept for later: one that arrives before the run has paused
      * is [SignalResult.NOT_WAITING], and its sender should try again.
      */
-    fun signal(
+    public fun signal(
         runId: String,
         signalId: String,
         update: Map<String, Any> = emptyMap(),
@@ -345,7 +346,7 @@ class Runner<S : AgentState>(
      * finished or not. A run waiting on one of these has [Effect.ifOutcomeUnknown]
      * set to [UnknownOutcome.PAUSE]; it is the run's error text that says so.
      */
-    fun unresolvedEffects(runId: String) = saver.unresolvedEffects(runId)
+    public fun unresolvedEffects(runId: String): List<UnresolvedEffect> = saver.unresolvedEffects(runId)
 
     /**
      * Says what happened to work whose outcome was unknown, once a person has
@@ -353,7 +354,7 @@ class Runner<S : AgentState>(
      * nothing, if it is not, if [key] is not one of its [unresolvedEffects], or
      * if someone else got there first.
      */
-    fun resolveEffect(runId: String, key: String, resolution: EffectResolution): Boolean {
+    public fun resolveEffect(runId: String, key: String, resolution: EffectResolution): Boolean {
         val position = store.nextSeq(runId)
         if (queue.get(runId)?.status != RunStatus.WAITING) return false
         val done = (resolution as? EffectResolution.Done)?.update
@@ -366,11 +367,11 @@ class Runner<S : AgentState>(
         return true
     }
 
-    fun status(runId: String): RunInfo? = queue.get(runId)
+    public fun status(runId: String): RunInfo? = queue.get(runId)
 
     /** Looks for work every [pollEvery] until [close]. */
     @Synchronized
-    fun start() {
+    public fun start() {
         check(!closed) { "the runner is closed" }
         if (started) return
         started = true
@@ -398,7 +399,7 @@ class Runner<S : AgentState>(
 
     /** Claims as many runs as there are free workers and starts them. Returns how many. */
     @Synchronized
-    fun poll(): Int {
+    public fun poll(): Int {
         val free = concurrency - inFlight.size
         if (closed || free <= 0) return 0
         // A run still executing here must not be claimed again: the two would share the saver's position.
@@ -651,7 +652,7 @@ class Runner<S : AgentState>(
      * going are left to finish, without heartbeats: their leases expire and
      * another runner may take them.
      */
-    fun close(wait: Duration) {
+    public fun close(wait: Duration) {
         synchronized(this) {
             if (closed) return
             closed = true
@@ -663,7 +664,7 @@ class Runner<S : AgentState>(
         heartbeats.shutdown()
     }
 
-    override fun close() = close(Duration.ofSeconds(30))
+    override fun close(): Unit = close(Duration.ofSeconds(30))
 
     private companion object {
         val LONGEST_SLEEP: Duration = Duration.ofDays(366)
