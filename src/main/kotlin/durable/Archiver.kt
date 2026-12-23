@@ -8,27 +8,55 @@ import java.time.Instant
  * How long a conversation is quiet before its log is moved to the archive. Null archives none
  * of that kind, which is the default: nothing is archived unless a period is set.
  */
-public data class ArchivePolicy(
-    val anonymous: Duration? = null,
-    val known: Duration? = null,
+public class ArchivePolicy(
+    public val anonymous: Duration? = null,
+    public val known: Duration? = null,
     /** Whether a run paused until someone wakes it may be archived. It could then never be woken. */
-    val includeWaiting: Boolean = false,
+    public val includeWaiting: Boolean = false,
 ) {
     init {
         require(listOfNotNull(anonymous, known).none { it.isNegative }) { "an archive period cannot be negative" }
     }
+
+    /** The same, with another period for anonymous conversations. */
+    public fun withAnonymous(period: Duration?): ArchivePolicy = ArchivePolicy(period, known, includeWaiting)
+
+    /** The same, with another period for known subjects' conversations. */
+    public fun withKnown(period: Duration?): ArchivePolicy = ArchivePolicy(anonymous, period, includeWaiting)
+
+    /** The same, with [includeWaiting] set. */
+    public fun withIncludeWaiting(include: Boolean): ArchivePolicy = ArchivePolicy(anonymous, known, include)
+
+    override fun equals(other: Any?): Boolean = other is ArchivePolicy &&
+        anonymous == other.anonymous &&
+        known == other.known &&
+        includeWaiting == other.includeWaiting
+
+    override fun hashCode(): Int = java.util.Objects.hash(anonymous, known, includeWaiting)
+
+    override fun toString(): String = "ArchivePolicy(anonymous=$anonymous, known=$known, includeWaiting=$includeWaiting)"
 }
 
 /** What one [Archiver.run] did. */
-public data class ArchiveReport(
-    val archived: Int,
+public class ArchiveReport(
+    public val archived: Int,
     /** Quiet long enough, but in use or written to, so kept. */
-    val kept: Int,
+    public val kept: Int,
     /** Could not be dealt with; a later run tries again. */
-    val failures: Map<String, Exception>,
+    public val failures: Map<String, Exception>,
     /** The batch was full: there may be more to do now. */
-    val more: Boolean,
-)
+    public val more: Boolean,
+) {
+    override fun equals(other: Any?): Boolean = other is ArchiveReport &&
+        archived == other.archived &&
+        kept == other.kept &&
+        failures == other.failures &&
+        more == other.more
+
+    override fun hashCode(): Int = java.util.Objects.hash(archived, kept, failures, more)
+
+    override fun toString(): String = "ArchiveReport(archived=$archived, kept=$kept, failures=$failures, more=$more)"
+}
 
 /**
  * Archives conversations that have been quiet for the period of the [policy]: their logs,

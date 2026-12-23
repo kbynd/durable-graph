@@ -13,7 +13,15 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.stream.Collectors
 
 /** One stored blob: its key and when it was last written. */
-public data class BlobInfo(val key: String, val modifiedMillis: Long)
+public class BlobInfo(public val key: String, public val modifiedMillis: Long) {
+    override fun equals(other: Any?): Boolean = other is BlobInfo &&
+        key == other.key &&
+        modifiedMillis == other.modifiedMillis
+
+    override fun hashCode(): Int = java.util.Objects.hash(key, modifiedMillis)
+
+    override fun toString(): String = "BlobInfo(key=$key, modifiedMillis=$modifiedMillis)"
+}
 
 /**
  * Somewhere to keep large payloads, such as S3, a shared disk or a database's
