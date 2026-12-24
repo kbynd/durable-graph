@@ -36,6 +36,12 @@ class RunnerSettingsTest {
         return status(id)!!.status
     }
 
+    /**
+     * Finishes a run and stops the runner. Runners made in one test share the queue, so one left
+     * running could take a later test's run, with its own telemetry and settings.
+     */
+    private fun Runner<AgentState>.finishAndStop(id: String): RunStatus = finish(id).also { close(Duration.ofSeconds(5)) }
+
     @Test
     fun `the defaults are the ones the guide gives`() {
         val s = RunnerSettings<AgentState>()
@@ -117,20 +123,20 @@ class RunnerSettingsTest {
     @Test
     fun `a span names the run by its id unless spanRunId says otherwise`() {
         val spans = Spans()
-        runner(RunnerSettings<AgentState>().apply { telemetry = spans; pollEvery = Duration.ofMillis(10) }).finish("ann@example.com")
+        runner(RunnerSettings<AgentState>().apply { telemetry = spans; pollEvery = Duration.ofMillis(10) }).finishAndStop("ann@example.com")
         assertEquals("ann@example.com", spans.started.first()["run.id"])
 
         val hidden = Spans()
         runner(RunnerSettings<AgentState>().apply { telemetry = hidden; pollEvery = Duration.ofMillis(10); spanRunId = { "run-" + it.length } })
-            .finish("bob@example.com")
+            .finishAndStop("bob@example.com")
         assertEquals("run-15", hidden.started.first()["run.id"])
 
         val left = Spans()
-        runner(RunnerSettings<AgentState>().apply { telemetry = left; pollEvery = Duration.ofMillis(10); spanRunId = { null } }).finish("cy")
+        runner(RunnerSettings<AgentState>().apply { telemetry = left; pollEvery = Duration.ofMillis(10); spanRunId = { null } }).finishAndStop("cy")
         assertEquals(setOf("epoch", "attempt"), left.started.first().keys)
 
         val broken = Spans()
-        runner(RunnerSettings<AgentState>().apply { telemetry = broken; pollEvery = Duration.ofMillis(10); spanRunId = { error("no") } }).finish("di")
+        runner(RunnerSettings<AgentState>().apply { telemetry = broken; pollEvery = Duration.ofMillis(10); spanRunId = { error("no") } }).finishAndStop("di")
         assertEquals(setOf("epoch", "attempt"), broken.started.first().keys)
     }
 
@@ -139,6 +145,7 @@ class RunnerSettingsTest {
         val spans = Spans()
         val r = failingRunner(RunnerSettings<AgentState>().apply { telemetry = spans; pollEvery = Duration.ofMillis(10) })
         assertEquals(RunStatus.FAILED, r.finish("f1"))
+        await("the span to be told") { spans.failures.isNotEmpty() }
         assertContains(r.status("f1")!!.error!!, "ann@example.com")
         assertContains(spans.failures.joinToString { it.message.orEmpty() }, "ann@example.com")
     }
@@ -154,6 +161,7 @@ class RunnerSettingsTest {
             },
         )
         assertEquals(RunStatus.FAILED, r.finish("f2"))
+        await("the span to be told") { spans.failures.isNotEmpty() }
 
         assertEquals("IllegalStateException", r.status("f2")!!.error)
         val logged = store.read("f2").mapNotNull { it.payload }.joinToString("\n")
