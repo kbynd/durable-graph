@@ -121,6 +121,7 @@ public final class durable/runner/RunnerSettings {
 	public final fun getConfigure ()Lkotlin/jvm/functions/Function1;
 	public final fun getConversations ()Ldurable/ConversationRegistry;
 	public final fun getEffects ()Ljava/util/Map;
+	public final fun getFailureText ()Lkotlin/jvm/functions/Function1;
 	public final fun getHandBackDelay ()Ljava/time/Duration;
 	public final fun getLease ()Ljava/time/Duration;
 	public final fun getListener ()Ldurable/runner/RunnerListener;
@@ -129,6 +130,7 @@ public final class durable/runner/RunnerSettings {
 	public final fun getOwner ()Ljava/lang/String;
 	public final fun getPollEvery ()Ljava/time/Duration;
 	public final fun getRetry ()Ldurable/runner/RetryPolicy;
+	public final fun getSpanRunId ()Lkotlin/jvm/functions/Function1;
 	public final fun getStepLimit ()I
 	public final fun getTelemetry ()Ldurable/Telemetry;
 	public final fun getTimers ()Ldurable/runner/TimerPolicy;
@@ -137,6 +139,7 @@ public final class durable/runner/RunnerSettings {
 	public final fun setConfigure (Lkotlin/jvm/functions/Function1;)V
 	public final fun setConversations (Ldurable/ConversationRegistry;)V
 	public final fun setEffects (Ljava/util/Map;)V
+	public final fun setFailureText (Lkotlin/jvm/functions/Function1;)V
 	public final fun setHandBackDelay (Ljava/time/Duration;)V
 	public final fun setLease (Ljava/time/Duration;)V
 	public final fun setListener (Ldurable/runner/RunnerListener;)V
@@ -145,6 +148,7 @@ public final class durable/runner/RunnerSettings {
 	public final fun setOwner (Ljava/lang/String;)V
 	public final fun setPollEvery (Ljava/time/Duration;)V
 	public final fun setRetry (Ldurable/runner/RetryPolicy;)V
+	public final fun setSpanRunId (Lkotlin/jvm/functions/Function1;)V
 	public final fun setStepLimit (I)V
 	public final fun setTelemetry (Ldurable/Telemetry;)V
 	public final fun setTimers (Ldurable/runner/TimerPolicy;)V

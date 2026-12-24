@@ -179,6 +179,8 @@ public class Runner<S : AgentState>(
     private val conversations = settings.conversations
     private val telemetry = settings.telemetry
     private val stepLimit = settings.stepLimit
+    private val spanRunId = settings.spanRunId
+    private val failureText = settings.failureText
 
     /** [nodeRetry] by the id a checkpoint saves, which for a branch of a parallel group is the group's. */
     private val policies: Map<String, RetryPolicy> = nodeRetry + graph.parallelGroups().mapNotNull { (group, branches) ->
@@ -451,7 +453,11 @@ public class Runner<S : AgentState>(
     private fun execute(held: Lease) {
         val runId = held.runId
         val span = try {
-            telemetry.startSpan(Metric.RUN_SPAN, mapOf("run.id" to runId, "epoch" to held.epoch.toString(), "attempt" to held.attempt.toString()))
+            val shown = runCatching { spanRunId(runId) }.getOrNull()
+            telemetry.startSpan(
+                Metric.RUN_SPAN,
+                listOfNotNull(shown?.let { "run.id" to it }, "epoch" to held.epoch.toString(), "attempt" to held.attempt.toString()).toMap(),
+            )
         } catch (e: Exception) {
             Span.NONE
         }
@@ -513,7 +519,7 @@ public class Runner<S : AgentState>(
             }
         } finally {
             ended?.let { span.set("status", it.name.lowercase()) }
-            failure?.let { runCatching { span.fail(it) } }
+            failure?.let { runCatching { span.fail(forSpan(it)) } }
             runCatching { span.end() }
             // In this order: the run must not be claimed here again until the saver has let go of it.
             saver.forget(runId)
@@ -641,7 +647,14 @@ public class Runner<S : AgentState>(
     }
 
     /** The innermost cause, made fit to store. */
-    private fun describe(e: Throwable): String = storable(rootCause(e).toString())
+    private fun describe(e: Throwable): String {
+        val custom = failureText ?: return storable(rootCause(e).toString())
+        return storable(runCatching { custom(rootCause(e)) }.getOrDefault("failed"))
+    }
+
+    /** What a span is given: the exception, unless the text to keep was chosen, and then only that. */
+    private fun forSpan(cause: Throwable): Throwable =
+        if (failureText == null) cause else FailureText(describe(cause))
 
     /** Encoding and decoding replaces unpaired surrogates. */
     private fun storable(text: String) = String(text.take(2000).toByteArray()).replace("\u0000", "")
@@ -654,7 +667,7 @@ public class Runner<S : AgentState>(
             return
         }
         report { count(Metric.ABANDONED) }
-        cause?.let { runCatching { span.fail(it) } }
+        cause?.let { runCatching { span.fail(forSpan(it)) } }
         tell { abandoned(runId, cause) }
     }
 
@@ -697,3 +710,6 @@ public class Runner<S : AgentState>(
         }
     }
 }
+
+/** The text chosen for a failure, handed to a span without the message or stack of what was thrown. */
+private class FailureText(text: String) : RuntimeException(text, null, false, false)

@@ -91,4 +91,81 @@ class RunnerSettingsTest {
             runner(RunnerSettings<AgentState>().apply { nodeRetry = mapOf("nope" to RetryPolicy.NONE) })
         }
     }
+
+    /** Keeps the attributes and failures its spans are given. */
+    private class Spans : durable.Telemetry {
+        val started = java.util.concurrent.CopyOnWriteArrayList<Map<String, String>>()
+        val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+
+        override fun startSpan(name: String, attributes: Map<String, String>): durable.Span {
+            started += attributes
+            return object : durable.Span {
+                override fun fail(cause: Throwable) {
+                    failures += cause
+                }
+            }
+        }
+    }
+
+    private fun failing(saver: EventLogCheckpointSaver<AgentState>) = chain(saver, { if (it.node == "B") error("card 4111 1111 declined for ann@example.com") })
+
+    private fun failingRunner(settings: RunnerSettings<AgentState>): Runner<AgentState> {
+        val saver = EventLogCheckpointSaver(store, serializer())
+        return Runner(failing(saver), saver, store, queue, settings).also { made += it }
+    }
+
+    @Test
+    fun `a span names the run by its id unless spanRunId says otherwise`() {
+        val spans = Spans()
+        runner(RunnerSettings<AgentState>().apply { telemetry = spans; pollEvery = Duration.ofMillis(10) }).finish("ann@example.com")
+        assertEquals("ann@example.com", spans.started.first()["run.id"])
+
+        val hidden = Spans()
+        runner(RunnerSettings<AgentState>().apply { telemetry = hidden; pollEvery = Duration.ofMillis(10); spanRunId = { "run-" + it.length } })
+            .finish("bob@example.com")
+        assertEquals("run-15", hidden.started.first()["run.id"])
+
+        val left = Spans()
+        runner(RunnerSettings<AgentState>().apply { telemetry = left; pollEvery = Duration.ofMillis(10); spanRunId = { null } }).finish("cy")
+        assertEquals(setOf("epoch", "attempt"), left.started.first().keys)
+
+        val broken = Spans()
+        runner(RunnerSettings<AgentState>().apply { telemetry = broken; pollEvery = Duration.ofMillis(10); spanRunId = { error("no") } }).finish("di")
+        assertEquals(setOf("epoch", "attempt"), broken.started.first().keys)
+    }
+
+    @Test
+    fun `a failure is stored with its message unless failureText says otherwise`() {
+        val spans = Spans()
+        val r = failingRunner(RunnerSettings<AgentState>().apply { telemetry = spans; pollEvery = Duration.ofMillis(10) })
+        assertEquals(RunStatus.FAILED, r.finish("f1"))
+        assertContains(r.status("f1")!!.error!!, "ann@example.com")
+        assertContains(spans.failures.joinToString { it.message.orEmpty() }, "ann@example.com")
+    }
+
+    @Test
+    fun `failureText keeps the message out of the queue, the log and the spans`() {
+        val spans = Spans()
+        val r = failingRunner(
+            RunnerSettings<AgentState>().apply {
+                telemetry = spans
+                pollEvery = Duration.ofMillis(10)
+                failureText = { it.javaClass.simpleName }
+            },
+        )
+        assertEquals(RunStatus.FAILED, r.finish("f2"))
+
+        assertEquals("IllegalStateException", r.status("f2")!!.error)
+        val logged = store.read("f2").mapNotNull { it.payload }.joinToString("\n")
+        assertEquals(false, "ann@example.com" in logged, "the log holds no message")
+        assertEquals(false, spans.failures.any { "ann@example.com" in it.message.orEmpty() || it.stackTrace.isNotEmpty() })
+        assertEquals("IllegalStateException", spans.failures.first().message)
+    }
+
+    @Test
+    fun `a failureText that throws stores a plain word`() {
+        val r = failingRunner(RunnerSettings<AgentState>().apply { pollEvery = Duration.ofMillis(10); failureText = { error("no") } })
+        assertEquals(RunStatus.FAILED, r.finish("f3"))
+        assertEquals("failed", r.status("f3")!!.error)
+    }
 }
