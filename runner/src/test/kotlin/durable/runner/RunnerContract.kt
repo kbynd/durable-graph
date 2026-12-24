@@ -617,7 +617,8 @@ abstract class RunnerContract {
         assertTrue(w.runner.wake("two"))
         w.drive("two", RunStatus.CANCELLED)
         assertEquals(emptyList(), called("two"), "the node never ran")
-        assertTrue(events.finished.any { it.first == "two" && it.second == RunStatus.CANCELLED })
+        // The queue says so a moment before the listener is told.
+        await("the listener") { events.finished.any { it.first == "two" && it.second == RunStatus.CANCELLED } }
     }
 
     @Test
