@@ -21,8 +21,8 @@ public final class durable/saver/EventLogCheckpointSaver : org/bsc/langgraph4j/c
 	public static final field SIGNAL_FORMAT Ljava/lang/String;
 	public static final field TIMER_FORMAT Ljava/lang/String;
 	public static final field WAKE_FORMAT Ljava/lang/String;
-	public fun <init> (Ldurable/HistoryStore;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ljava/util/Map;I)V
-	public synthetic fun <init> (Ldurable/HistoryStore;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ljava/util/Map;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ldurable/HistoryStore;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ljava/util/Map;ILjava/util/List;)V
+	public synthetic fun <init> (Ldurable/HistoryStore;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ljava/util/Map;ILjava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun forget (Ljava/lang/String;)V
 	public fun registerInterruption (Lorg/bsc/langgraph4j/RunnableConfig;Lorg/bsc/langgraph4j/action/InterruptionMetadata;)Ljava/util/concurrent/CompletableFuture;
 	public final fun reusing (Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;)Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;

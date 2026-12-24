@@ -81,7 +81,7 @@ No linter is configured.
 - `Event.fromJson` reads ADK's removed-state marker back as a string; a session service must turn it into `State.REMOVED`.
 - ADK 1.15.0 needs Kotlin 2.2 libraries, so the compiler cannot go below 2.2. Do not add `-Xskip-metadata-version-check`.
 - LangGraph4j node hooks skip parallel branches. Anything that must see each node wraps the action passed to `addNode`.
-- Anything stored in graph state must be `Serializable` (default serialiser).
+- Anything stored in graph state must be `Serializable` (default serialiser). The saver reads state through a JEP 290 allow-list (`allowedStateClasses` plus a built-in list of plain value types), because the log is trusted input and Java serialization creates whatever it names. Keep the built-in list narrow: no `durable.**` or `org.bsc.langgraph4j.**`. A new kind of value that graph states hold needs a test in `UntrustedStateTest`.
 - Changing the stored event shape means bumping `SCHEMA_VERSION` and adding a migration. Payload formats carry their own version (`cp1`, `res1`, `in1`, `claim1`, `wake1`, `timer1`, `fail1`, `sig1`, `cancel1`).
 
 ## Decisions already made
