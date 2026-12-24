@@ -20,3 +20,6 @@ include("spikes:postgres-saver")
 
 // A worked example: a shop's refund desk that uses the library's features in one story.
 include("examples:refund-desk")
+
+// A second worked example: a customer and a travel agent, from requirements to booked plans.
+include("examples:trip-planner")

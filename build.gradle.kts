@@ -56,7 +56,7 @@ tasks.test {
 // `api/*.api` files; `./gradlew apiDump` rewrites them. A change to those files in a review
 // is the API change: read it as one. @InternalDurableApi declarations are left out.
 apiValidation {
-    ignoredProjects.addAll(listOf("testkit", "model-tests", "refund-desk", "langgraph4j", "adk", "postgres-saver"))
+    ignoredProjects.addAll(listOf("testkit", "model-tests", "refund-desk", "trip-planner", "langgraph4j", "adk", "postgres-saver"))
     nonPublicMarkers.add("durable.InternalDurableApi")
 }
 
