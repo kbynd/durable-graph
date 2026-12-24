@@ -129,9 +129,13 @@ class Concierge(
         val deadline = System.nanoTime() + patience.toNanos()
         while (true) {
             val result = runner.signal(conversationOf(customer, trip), id, update, node = node)
-            // Signals are not kept for later, so one that came before the pause is tried again.
-            val busy = runner.status(conversationOf(customer, trip))?.status.let { it == RunStatus.RUNNABLE || it == RunStatus.RUNNING }
-            if (result != SignalResult.NOT_WAITING || !busy || System.nanoTime() > deadline) return result
+            // Signals are not kept for later: one that comes before the pause is recorded is refused. The
+            // agent may have sent its message a moment before the run says it is waiting, so try again
+            // until the run is over or patience runs out.
+            val over = runner.status(conversationOf(customer, trip))?.status.let {
+                it == null || it == RunStatus.DONE || it == RunStatus.CANCELLED || it == RunStatus.FAILED
+            }
+            if (result != SignalResult.NOT_WAITING || over || System.nanoTime() > deadline) return result
             Thread.sleep(50)
         }
     }
