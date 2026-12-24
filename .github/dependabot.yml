@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # Gradle dependencies and plugins. LangGraph4j and ADK are pinned in gradle.properties and the
+  # weekly canary says when a new release breaks us, so their bumps are left to a person.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "org.bsc.langgraph4j:*"
+      - dependency-name: "com.google.adk:*"
+    groups:
+      gradle-minor-and-patch:
+        update-types: [minor, patch]
+  # The workflows' actions are pinned by commit; this moves the pin and its version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
