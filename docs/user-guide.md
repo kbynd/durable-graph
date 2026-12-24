@@ -366,6 +366,8 @@ Set each one by naming the object (`settings.timers = timers`), not inside `appl
 | `timers` | none | Which pauses end [by themselves](#timers), and when |
 | `clock` | system UTC | What timers are compared with |
 | `handBackDelay` | the lease | How long a run this graph cannot go on with is left before the next claim |
+| `spanRunId` | the run id | What `run.id` shows in spans: return a hash, or null to leave it out |
+| `failureText` | the cause's class and message | The text stored for a failed run, in the queue, the log and spans |
 | `stepLimit` | 25 | Most steps a worker takes on a run before it pauses or finishes; more fails the run ("Maximum number of iterations (25) reached"). A loop that never ends is stopped by it. **Raise it for long chains and loops.** Each claim starts the count again, so a run that pauses is not held to it as a whole |
 | `configure` | nothing | Adds to each run's `RunnableConfig`, such as a parallel node's executor. Applied after `stepLimit`, so it can override it for a run |
 
@@ -381,9 +383,19 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 
 | What happened | What the runner does |
 | --- | --- |
-| A node threw | [Retries](#retries) if the policy says so. Otherwise marks the run `FAILED`, with the cause in `status(runId)?.error`; `wake(runId)` retries from the last checkpoint |
+| A node threw | [Retries](#retries) if the policy says so. Otherwise marks the run `FAILED`, with the cause in `status(runId)?.error`; `wake(runId)` retries from the last checkpoint. The cause is stored with its **message**, which often holds what the user typed: set `failureText` to store something else (see below) |
 | An `SQLException` or `ConcurrencyException`, from a node too | Leaves the run to be claimed again when the lease expires |
 | `maxAttempts` claims without finishing | Marks the run `FAILED` |
+
+The text of a failure is kept in the queue (`error`) and in the log (`RUN_FAILED`), and it goes to spans. To keep messages out of all three:
+
+```kotlin
+val settings = RunnerSettings<AgentState>()
+settings.failureText = { cause -> cause.javaClass.simpleName }   // "IllegalStateException", no message
+val runner = Runner(app, saver, store, queue, settings)
+```
+
+A listener is still given the exception itself, for your own logs. With `failureText` set, a span is given that text and nothing else, so its stack is gone too.
 
 ### Retries
 
@@ -616,7 +628,7 @@ Calls must be quick, and exceptions from them are ignored, so a broken exporter 
 | `durable.retries`, `durable.abandoned`, `durable.handed_back` | counters | Runs put back for a retry; runs a worker stopped on because another had them or the database failed; runs left for a runner whose graph has the node |
 | `durable.effects.unknown` | counter | A [destructive node](#destructive-nodes) whose outcome is unknown is waiting for a person. Worth an alert |
 
-**Spans.** A runner starts a `durable.run` span when it claims a run and ends it when it is done with it, with `run.id`, `epoch`, `attempt` and, at the end, `status`. It is marked failed with the exception if the run failed or is to be retried. Spans of nodes are not made, and the run's span is not made current on the graph's threads.
+**Spans.** A runner starts a `durable.run` span when it claims a run and ends it when it is done with it, with `run.id`, `epoch`, `attempt` and, at the end, `status`. It is marked failed with the exception, message and stack included, if the run failed or is to be retried. **Run ids and exception messages go to your tracing backend, which erasing cannot reach.** Use opaque run ids, or set `spanRunId` (return a hash, or null to leave `run.id` out) and `failureText` (see [Failures](#failures)). Spans of nodes are not made, and the run's span is not made current on the graph's threads.
 
 **Reading them.**
 - Every runner reports the **whole queue's** backlog: take the largest across runners, not the sum. Reading it counts the due runs in the queue's table, so set the exporter's interval to seconds, not milliseconds.
@@ -762,7 +774,7 @@ val cleanup = Cleanup(store, conversations, queue, retention, listener = Erasure
 ### Things to know
 
 - An erased id **cannot be used again**, except a user's ADK state. Writing to it throws `LogErasedException`.
-- To enforce that, the database keeps a SHA-256 hash of each erased id. It does not contain the id, but someone holding the table could test whether a guessable id was erased.
+- To enforce that, the database keeps a SHA-256 hash of each erased id. It does not contain the id, but someone holding the table could test whether a guessable id was erased, such as an email address or a customer number. **Use opaque ids for runs and conversations** (a random UUID, or a case number that means nothing outside your system) and keep who they belong to in the [registry](#1-say-whose-each-conversation-is). The hash is not salted: a secret in it would mean every erased id became writable again if the secret were lost.
 - `_subgraph_` in a graph run id is reserved for compiled subgraphs.
 - **Upgrade every process before erasing anything.** Older versions do not check for erased logs, and would write them again.
 - Each append to Postgres now takes one more round trip. The cost has not been measured.

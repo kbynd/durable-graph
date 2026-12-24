@@ -88,4 +88,22 @@ public class RunnerSettings<S : AgentState> {
      * override this for a run.
      */
     public var stepLimit: Int = DEFAULT_STEP_LIMIT
+
+    /**
+     * What a run is called in the `run.id` attribute of its span: the run id itself, by default.
+     * A run id often holds something about a person, and spans go to a tracing backend that
+     * [durable.Cleanup] cannot reach. Return a hash or a case number to keep them apart, or null to
+     * leave the attribute out. If it throws, the attribute is left out.
+     */
+    public var spanRunId: (String) -> String? = { it }
+
+    /**
+     * The text stored for a failed run, in the queue's `error` and in the log's `RUN_FAILED`, given
+     * what the node threw (the innermost cause). Null, the default, stores its class and message,
+     * and an exception's message often holds what the user typed. Return something you are happy to
+     * keep, such as the class name. It is cut to 2000 characters, and if it throws, `"failed"` is
+     * stored. When this is set, a span gets this text too, and not the exception with its message
+     * and stack. Listeners are still given the exception itself.
+     */
+    public var failureText: ((Throwable) -> String)? = null
 }
