@@ -12,7 +12,7 @@ dependencies {
     api(project(":"))
     api(kotlin("test"))
     api(kotlin("test-junit5"))
-    api(platform("org.junit:junit-bom:5.10.5"))
+    api(platform("org.junit:junit-bom:6.1.3"))
     api(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:${property("postgresBinariesVersion")}"))
     // Real Postgres binaries run as a local process: no Docker, and no server of yours is touched.
     api("io.zonky.test:embedded-postgres:${property("embeddedPostgresVersion")}")
