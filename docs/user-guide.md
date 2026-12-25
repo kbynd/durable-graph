@@ -506,6 +506,37 @@ It returns false if the run is not waiting, the key is not open, or someone else
 - Sagas (undoing earlier work by compensating nodes) are not included.
 - **Upgrade every runner before deploying a graph that uses this.** It adds an event kind that older versions of the library refuse to read.
 
+### Dangerous tools of a stock agent
+
+LangGraph4j's ready-made agent (`AgentExecutor`) calls its tools between two nodes, where `effect` does not reach. If a worker is lost after its tool paid, the next worker calls the tool again. And if a tool throws, the agent hands the model the error as text, and the model may ask for the payment again. The `agent-tools` module protects such tools, without tracing or a change to the graph:
+
+```kotlin
+class Payments {
+    @Tool("refunds an order")
+    fun refund(@P("order") order: String, parameters: InvocationParameters): String {
+        val answer = bank.refund(order, parameters.toolIdempotencyKey())   // send the key
+        return if (answer.declined) "the bank declined it" else "refunded"  // what the model should hear
+    }
+}
+
+val agent = AgentExecutor.builder()
+    .chatModel(model)
+    .toolsFromObject(Searches())                                            // harmless: may run again
+    .effectTools(saver, Payments(), mapOf("refund" to Effect(EffectRetry.Never, UnknownOutcome.PAUSE)))
+    .build()
+    .compile(CompileConfig.builder().checkpointSaver(saver).build())
+```
+
+The two choices of an `Effect` mean what they mean for a [destructive node](#destructive-nodes), and so do `unresolvedEffects` and `resolveEffect`. To say that the work happened, give what the tool would have returned: `runner.resolveEffect(runId, key, toolDone("refunded"))`.
+
+- **Every `@Tool` of the object must be named, and nothing else.** Building the agent fails otherwise. Put harmless tools in another object.
+- **Return what the model should hear; throw what a person should see.** A protected tool that throws is not reported to the model: it fails the run or is retried, as its `Effect` says. Throw `EffectNotPerformed` when nothing happened. Arguments the tool cannot take count as nothing having happened, and fail the run.
+- **For a tool with an executor of its own**, such as an MCP server's, use `effectTool(saver, specification, executor, effect)`. It must throw or set `isError` when it fails: an error returned as ordinary text is taken for success. LangGraph4j's `tool(mcpClient)` returns only the text.
+- **The model can ask for the same work twice**, in one message or two, and each is a call of its own with its own key. A rule such as "one refund per order" belongs in the tool.
+- Tools of one message are called in turn. If a later one fails, those that finished are not called again, and tools that are not protected are.
+- Saved states hold LangChain4j messages. With LangGraph4j's `STD` serializer the saver needs `allowedStateClasses = listOf("dev.langchain4j.**")`; the agent's default, JSON, needs nothing.
+- Leave these tools out of `RunnerSettings.effects`, which lists nodes. `AgentExecutorEx` is not supported.
+
 ### Changing a graph
 
 Old and new versions of a graph can run side by side, as in a rolling deployment or a rollback. Nothing is versioned or rejected: a run **goes on at the next node saved in its checkpoint**, and a runner can take it if its graph has that node.

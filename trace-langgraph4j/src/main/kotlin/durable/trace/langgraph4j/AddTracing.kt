@@ -1,6 +1,7 @@
 package durable.trace.langgraph4j
 
 import durable.GraphDef
+import durable.InternalDurableApi
 import durable.START
 import durable.trace.TraceStep
 import durable.trace.TraceSteps
@@ -28,6 +29,10 @@ private const val IDEMPOTENCY_KEY = "durable.idempotencyKey"
  * traced with [addTracing]. Empty if the run has no thread id.
  */
 public fun RunnableConfig.idempotencyKey(): Optional<String> = metadata(IDEMPOTENCY_KEY).map { it as String }
+
+/** A copy of this config whose [idempotencyKey] is [key], for work that is not a traced node. */
+@InternalDurableApi public fun RunnableConfig.withIdempotencyKey(key: String): RunnableConfig =
+    RunnableConfig.builder(this).putMetadata(IDEMPOTENCY_KEY, key).build()
 
 /**
  * Adds a trace to a graph without changing its nodes. Predecessors are read from
@@ -155,7 +160,7 @@ private fun <S : AgentState> tracedAction(
     val traced = AsyncNodeActionWithConfig<S> { state, config ->
         val next = TraceSteps.next(stage, preds, state.trace())
         val keyed = config.threadId()
-            .map { RunnableConfig.builder(config).putMetadata(IDEMPOTENCY_KEY, TraceSteps.idempotencyKey(it, next.id)).build() }
+            .map { config.withIdempotencyKey(TraceSteps.idempotencyKey(it, next.id)) }
             .orElse(config)
         val result = try {
             action.apply(state, keyed)

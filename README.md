@@ -18,6 +18,7 @@ LangGraph4j drives execution. This project plugs in around it:
 | `store-postgres` | The event log in Postgres, with migrations |
 | `checkpoint-saver` | LangGraph4j checkpoint saver over the log |
 | `runner` | Shares runs between workers |
+| `agent-tools` | Protects the dangerous tools of LangGraph4j's stock agent |
 | `adk-session` | ADK session service over the log |
 | `graph-context` | Long-term user context in graphs |
 | `testkit` | Contract tests for stores, queues and cleanup, and a throwaway Postgres |
