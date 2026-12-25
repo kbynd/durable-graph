@@ -18,7 +18,7 @@ load_customer -> interpret -> apply --+-> ask ----------------------------------
                                                                  finish -> remember -> END
 ```
 
-`interpret` is an ADK agent that **reads** what the customer wrote and says what it means. `apply`, `select` and the rest are rules that **decide**. A model that misreads a message can ask a needless question; it cannot book a trip. The model here is a scripted stand-in, and the providers are fakes, so the example needs no keys and no Postgres of yours.
+`interpret` is an agent that **reads** what the customer wrote and says what it means. `apply`, `select` and the rest are rules that **decide**. A model that misreads a message can ask a needless question; it cannot book a trip. The model here is a scripted stand-in, and the providers are fakes, so the example needs no keys and no Postgres of yours.
 
 ## Run it
 
@@ -41,7 +41,7 @@ agent> Here are 3 plans:
        P3 (fastest): ...
 ```
 
-The three searches (flights, hotels, activities) run side by side. If one fails, the worker tries it again, and the ones that worked are not run twice. Try a thinner first message, such as `say ben I'd like to go to Rome`: the agent asks for exactly what is missing and nothing else.
+The three searches (flights, hotels, activities) run side by side. If one fails, the worker tries it again, and the ones that worked are not run twice. Try a thinner first message, such as `say ben I'd like to go to Rome`: the agent asks for exactly what is missing and nothing else. Give it the rest except where he starts from, then answer with a bare `say ben Amsterdam`: the model is told what the agent last asked, so this is where he starts and not a new destination.
 
 ### 2. Changing your mind
 
@@ -94,6 +94,7 @@ After a booking, `remembered ana` shows where she lives and what she likes. A se
 | The customer's turn | An `interruptBefore` pause, answered by `Runner.signal` with the message id: redeliveries are `DUPLICATE` |
 | The agent restarted between turns | The run is its log: another process resumes with the same plans |
 | The model reads, rules decide | `reusing` around the model call, so a rerun does not ask it again |
+| Reading a short answer, or a question about the plans | LangGraph4j's ready-made agent with a **managed context**, inside the `interpret` node. The trip, what is missing, the plans and what the agent last said are told exactly, and a long conversation is summarised |
 | Three searches side by side | Parallel branches with `reusing` and `nodeRetry` |
 | Prices that expire | A `TimerPolicy`: the pause ends by itself, and the timer is in the log |
 | Several chosen plans | A loop of `hold`, `pay`, `settle`; one failure does not stop the others |
@@ -110,7 +111,10 @@ After a booking, `remembered ana` shows where she lives and what she likes. A se
 - **Holds are not released on a cancel.** A cancelled run runs no more nodes, so a real provider's holds must expire by themselves. Here a plan is held just before it is paid, so little is held for long.
 - **One customer, one conversation at a time**, named by a trip number. Starting again with the same number changes nothing.
 - **A message that comes while the agent is still working** is tried again for a few seconds by `Concierge.say`, because a signal that arrives before the pause is `NOT_WAITING`.
-- **The model is a stand-in.** `ScriptedModel` understands a few phrases (see `ScriptedModelTest`). Give `Concierge` a real ADK model and the rest does not change; what the model must answer is one line of `name=value` pairs, described in `Interpreter`.
+- **The model is a stand-in unless you choose one.** `ScriptedModel` understands a few phrases (see `ScriptedModelTest`). `TRIPS_MODEL=ollama` reads with a local Ollama (`TRIPS_MODEL_NAME`, default `qwen2.5:3b`), and `TRIPS_MODEL=openai` with OpenAI (default `gpt-4o-mini`; the key in `OPENAI_API_KEY`, or in the file named by `OPENAI_API_KEY_FILE`; this sends the conversation, the trip, the plans on offer, and what is remembered about the customer to OpenAI). What the model must answer is one line of `name=value` pairs, described in `Interpreter.INSTRUCTION`. `gpt-4o-mini` reads free-form messages; `qwen2.5:3b` gets the details right but missed "a week" as 7 nights, so use a larger local model. The tests use only the scripted one.
+- **A real model may look things up, and only look.** With `TRIPS_MODEL` set, the interpreter has three tools (`search_flights`, `search_hotels`, `search_activities`, in `SearchTools`; `TRIPS_TOOLS=0` turns them off). A customer's question is answered in the model's `reply`, from what it was told about the trip and the plans, or from a lookup ("what other hotels are there?"). They only read, so they are ordinary tools; `effectTools` is for a tool that must not run twice. The plans, their prices and every booking still come from the graph's own searches and rules, so a model that misquotes a price cannot change what is charged. `SearchToolsTest` shows the path with a fake model that calls a tool; it has not been tried with a small local model, which may return empty text when given tools (see `model-tests`).
+
+- **What the model is told decides what it understands.** When it saw only the plans' labels, `gpt-4o-mini` took "Amsterdam", the answer to "where do you start from?", for a new destination, and made up a price for a plan that did not exist. See `InterpreterTest` for what it is told now.
 
 ## Tests
 

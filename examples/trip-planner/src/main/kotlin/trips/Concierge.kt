@@ -46,7 +46,9 @@ class Concierge(
     lease: Duration = Duration.ofSeconds(5),
     listener: RunnerListener = object : RunnerListener {},
     telemetry: Telemetry = Telemetry.NONE,
-    model: com.google.adk.models.BaseLlm = ScriptedModel(providers.cities),
+    models: ReaderModels = scriptedModels(providers),
+    /** Whether the model may look flights, hotels and activities up while it reads. Only a real model can. */
+    searchTools: Boolean = false,
     clock: Clock = Clock.systemUTC(),
     snapshotEvery: Int = 10,
 ) : AutoCloseable {
@@ -66,7 +68,9 @@ class Concierge(
     private val saver = EventLogCheckpointSaver(
         store, serializer(), snapshotEvery = snapshotEvery, allowedStateClasses = STATE_CLASSES,
     )
-    private val graph = tripGraph(providers, saver, sessions, Interpreter(sessions, model), clock, quoteFor, approvalAbove)
+    private val graph = tripGraph(
+        providers, saver, sessions, Interpreter(sessions, models, if (searchTools) SearchTools(providers) else null), clock, quoteFor, approvalAbove,
+    )
 
     /** When a pause ends by itself: prices expire, and a customer who stays silent is let go. */
     private val timers = TimerPolicy<AgentState> { node, state ->

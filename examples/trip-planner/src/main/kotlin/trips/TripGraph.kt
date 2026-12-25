@@ -25,6 +25,7 @@ import org.bsc.langgraph4j.serializer.std.ObjectStreamStateSerializer
 import org.bsc.langgraph4j.state.AgentState
 import java.time.Clock
 import java.time.Duration
+import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 
 /** The pauses: the customer's turn, and a travel agent's approval of a large booking. */
@@ -100,10 +101,15 @@ fun tripGraph(
     // The model reads the message. A rerun does not ask it again.
     g.addNode("interpret", saver.reusing(node { state, config ->
         if (state.text("event") != "message") return@node emptyMap()
-        val offered = state.plans().joinToString(",") { "${it.id}=${it.label}" }
-        val reading = interpreter.read(
-            state.customer(), config.threadId().orElseThrow(), config.key(), state.text("message").orEmpty(), offered,
+        val brief = state.brief()
+        val facts = mapOf(
+            TODAY to LocalDate.now(clock).toString(),
+            TRIP to brief.describe(),
+            MISSING to brief.missing().joinToString().ifEmpty { "nothing" },
+            PLANS to state.plans().joinToString(" | ") { it.breakdown(brief) }.ifEmpty { "none yet" },
+            LAST_SAID to (state.text("said") ?: "nothing yet"),
         )
+        val reading = interpreter.read(state.customer(), config.threadId().orElseThrow(), config.key(), state.text("message").orEmpty(), facts)
         mapOf("reading" to LinkedHashMap(reading))
     }))
 
@@ -159,8 +165,9 @@ fun tripGraph(
 
     g.addNode("ask", node { state, config ->
         val missing = state.brief().missing()
-        providers.send(state.customer(), config.key(), "To plan this I still need ${missing.joinToString(", ")}.")
-        emptyMap()
+        val text = "To plan this I still need ${missing.joinToString(", ")}."
+        providers.send(state.customer(), config.key(), text)
+        mapOf("said" to text)
     })
 
     g.addNode("search", node { _, _ -> emptyMap() })
@@ -222,7 +229,8 @@ fun tripGraph(
             "$head\n$body\nPrices hold for ${quoteFor.toMinutes().coerceAtLeast(1)} min. " +
                 "Tell me what to change, or say 'book P1' (or several, like 'book P1 and P3').",
         )
-        mapOf("topic" to "")
+        // The plans themselves are told to the model separately.
+        mapOf("topic" to "", "said" to "$head (the plans on offer). Tell me what to change, or say which to book.")
     })
 
     // The customer's turn. The run pauses before this node, and a signal's update arrives as its state.
@@ -234,12 +242,11 @@ fun tripGraph(
             "unclear" -> if (plans.isEmpty()) "I did not catch that. Where would you like to go?"
             else "I did not catch that. Say 'book ${plans.first().id}', or tell me what to change."
             "declined" -> "A travel agent could not approve that booking. You can choose another plan or change the trip."
-            else -> if (plans.isEmpty()) "I need the trip's details first."
-            else plans.joinToString("\n") { "${it.describe()}, valid until ${java.time.Instant.ofEpochMilli(it.validUntil)}" } +
-                "\nSay 'book P1' to take one."
+            "question" -> state.value<Map<String, String>>("reading").orElse(emptyMap())["reply"] ?: summary(plans)
+            else -> summary(plans)
         }
         providers.send(state.customer(), config.key(), text)
-        mapOf("topic" to "")
+        mapOf("topic" to "", "said" to text)
     })
 
     g.addNode("select", node { state, _ ->
@@ -333,3 +340,8 @@ fun tripGraph(
     g.addTracing()
     return g.compile(CompileConfig.builder().checkpointSaver(saver).interruptBefore(LISTEN, APPROVAL).build())
 }
+
+/** What the agent says to a question nobody looked up an answer to: where the offer stands. */
+private fun summary(plans: List<Plan>) = if (plans.isEmpty()) "I need the trip's details first."
+else plans.joinToString("\n") { "${it.describe()}, valid until ${java.time.Instant.ofEpochMilli(it.validUntil)}" } +
+    "\nSay 'book P1' to take one."

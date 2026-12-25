@@ -21,13 +21,14 @@ private val USAGE = """
 
     Try:  say ana I want a trip to Lisbon from Amsterdam departing 2027-05-10 for 5 nights, 2 travellers, budget 3000, we like beach and food
           say ana book P1
-    Knobs (environment): QUOTE_SECONDS, GIVE_UP_SECONDS, APPROVAL_ABOVE, TIMEOUT_AFTER_CHARGE=P1, SOLD_OUT="central hotel in Lisbon"
+    Knobs (environment): TRIPS_MODEL=ollama|openai, TRIPS_MODEL_NAME, TRIPS_TOOLS=0, QUOTE_SECONDS, GIVE_UP_SECONDS, APPROVAL_ABOVE, TIMEOUT_AFTER_CHARGE=P1, SOLD_OUT="central hotel in Lisbon"
 """.trimIndent()
 
 fun main() {
     val directory = File(System.getenv("TRIPS_DATA") ?: "build/trips-db").absoluteFile
     EmbeddedPostgres.builder().setDataDirectory(directory).setCleanDataDirectory(false).start().use { postgres ->
         val providers = Providers()
+        val (models, modelName) = modelFromEnvironment(providers)
         System.getenv("TIMEOUT_AFTER_CHARGE")?.let { providers.knobs.timeoutAfterCharge += it.split(',') }
         System.getenv("SOLD_OUT")?.let { providers.knobs.soldOut += it.split(',') }
         val listener = object : RunnerListener {
@@ -42,9 +43,11 @@ fun main() {
             giveUpAfter = Duration.ofSeconds(System.getenv("GIVE_UP_SECONDS")?.toLong() ?: 259_200),
             approvalAbove = System.getenv("APPROVAL_ABOVE")?.toInt() ?: 5_000,
             listener = listener,
+            models = models,
+            searchTools = modelName.startsWith("scripted").not() && System.getenv("TRIPS_TOOLS") != "0",
         ).use { planner ->
             planner.runner.start()
-            println("Data in $directory. Type help.\n")
+            println("Data in $directory. Model: $modelName. Type help.\n")
             val shown = mutableMapOf<String, Int>()
             fun show(customer: String) {
                 Thread.sleep(600)

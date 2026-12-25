@@ -330,6 +330,18 @@ open class ManagedContextTest {
         assertEquals(model.record(), state("r").value<String>(MANAGED_CONTEXT_KEY).get())
     }
 
+    @Test
+    fun `an agent without checkpoints that is run again gets its calls and its answer from the session`() {
+        val model = Model { sent -> if (sent.last() is UserMessage) ask("1") else AiMessage.from("an answer") }
+        fun run() = AgentExecutor.builder().stateSerializer(serializer).chatModel(model).managedContext(context(LogSessionService(store))).toolsFromObject(Lookup()).build().compile()
+            .invoke(GraphInput.args(mapOf("messages" to customerMessage("hello", "m1"), "customer" to "ana", "amount" to 3)), thread).get().finalResponse().get()
+        assertEquals("an answer", run())
+        assertEquals("an answer", run())
+        assertEquals(2, model.sent.size, "the model was not asked again")
+        assertFalse(session("t").state().containsKey("durable.replacedBy"))
+        assertEquals(4, session("t").events().count { it.content().isPresent }, "and nothing was copied twice")
+    }
+
     class Lookup {
         @Tool("looks up")
         fun look(@P(name = "what", value = "what") what: String): String = "found"
