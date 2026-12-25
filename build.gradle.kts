@@ -1,5 +1,5 @@
 plugins {
-    kotlin("jvm") version "2.2.21"
+    kotlin("jvm") version "2.5.0"
     `java-library`
     `maven-publish`
     signing
@@ -38,7 +38,7 @@ dependencies {
     // Core has no third-party dependencies: JDBC comes from java.sql, and the
     // Postgres driver is supplied by whoever builds the DataSource.
     testImplementation(kotlin("test"))
-    testImplementation(platform("org.junit:junit-bom:5.10.5"))
+    testImplementation(platform("org.junit:junit-bom:6.1.3"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
@@ -77,6 +77,12 @@ fun Project.configurePublishing() {
     pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
         extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
             explicitApi()
+            // Not the compiler's own version: a module built for 2.5 can only be used from Kotlin 2.4 on.
+            coreLibrariesVersion = "2.2.21"
+            compilerOptions {
+                languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+                apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+            }
         }
     }
 

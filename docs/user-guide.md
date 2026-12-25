@@ -43,7 +43,7 @@ dependencies {
 }
 ```
 
-Take only the modules you need. Each brings the library it extends. Use a Kotlin version at least as new as the one in this project's `build.gradle.kts`.
+Take only the modules you need. Each brings the library it extends. Use Kotlin 2.2 or newer.
 
 ## Quickstart
 
