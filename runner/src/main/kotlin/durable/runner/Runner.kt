@@ -111,6 +111,9 @@ public enum class SignalResult {
      * asked. Nothing was recorded, so the signal can be sent again.
      */
     NOT_WAITING,
+
+    /** Only from [Runner.signalOrKeep]: the run has not reached the pause yet, and will take it there. */
+    KEPT,
 }
 
 /**
@@ -301,7 +304,7 @@ public class Runner<S : AgentState>(
      * that one meant for an earlier pause cannot answer a later one.
      *
      * Signals are not kept for later: one that arrives before the run has paused
-     * is [SignalResult.NOT_WAITING], and its sender should try again.
+     * is [SignalResult.NOT_WAITING], and its sender should try again, or use [signalOrKeep].
      */
     public fun signal(
         runId: String,
@@ -338,6 +341,51 @@ public class Runner<S : AgentState>(
         }
         throw ConcurrencyException("run $runId: its log kept changing while signalling it")
     }
+
+    /**
+     * Like [signal], but if the run is not at its pause before [node] yet, the signal is
+     * [kept][SignalResult.KEPT] and answers that pause as soon as the run gets there. Still once
+     * for each [signalId], and safe to call again after it throws.
+     *
+     * Kept signals for one node are taken in order, one to a pause. That includes one that came
+     * too late: if the run goes back to [node] in a loop, a late answer to one pass answers the
+     * next. Where that would be wrong, use [signal], which refuses it.
+     *
+     * [SignalResult.NOT_WAITING] if the run was never submitted, is done or was cancelled. A run may
+     * still end, or go another way, without taking a signal that was kept.
+     */
+    public fun signalOrKeep(
+        runId: String,
+        signalId: String,
+        node: String,
+        update: Map<String, Any> = emptyMap(),
+    ): SignalResult {
+        require(graph.canGoTo(node)) { "this graph has no node $node to keep a signal for" }
+        val now = signal(runId, signalId, update, node)
+        if (now != SignalResult.NOT_WAITING) return now
+        // Asked again once it has ended, as it may have taken this one, kept by another caller, since.
+        if (hasEnded(runId)) return signal(runId, signalId, update, node)
+        val kept = try {
+            saver.keepSignal(runId, signalId, node, update)
+        } catch (e: LogErasedException) {
+            return SignalResult.NOT_WAITING
+        }
+        // A worker that has the run may have looked for kept signals just before: then it must look again.
+        // Otherwise the run has perhaps paused just now, or whoever claims it next will find the signal.
+        val nudged = queue.nudge(runId)
+        val ended = !nudged && hasEnded(runId)
+        val then = if (nudged) SignalResult.NOT_WAITING else signal(runId, signalId, update, node)
+        return when {
+            then == SignalResult.DELIVERED -> then
+            // Someone else delivered it: a worker that found it, if it was kept just now.
+            then == SignalResult.DUPLICATE -> if (kept) SignalResult.DELIVERED else then
+            ended -> SignalResult.NOT_WAITING
+            else -> if (kept) SignalResult.KEPT else SignalResult.DUPLICATE
+        }
+    }
+
+    private fun hasEnded(runId: String): Boolean =
+        queue.get(runId)?.status.let { it == null || it == RunStatus.DONE || it == RunStatus.CANCELLED }
 
     /**
      * The destructive work of a run that was started and never recorded as
@@ -493,6 +541,8 @@ public class Runner<S : AgentState>(
         val cause: Throwable? = null,
         val missingNode: String? = null,
         val delay: Duration = Duration.ZERO,
+        /** It paused, and a signal kept for the pause has answered it: it can go on at once. */
+        val answered: Boolean = false,
     )
 
     /** The outcome for a run whose next node this graph lacks, or null if it can go on. */
@@ -534,7 +584,7 @@ public class Runner<S : AgentState>(
             val missing = outcome.missingNode
             val ours = try {
                 if (missing == null) {
-                    queue.finish(held, outcome.status, error, outcome.delay.toMillis())
+                    queue.finish(held, if (outcome.answered) RunStatus.RUNNABLE else outcome.status, error, outcome.delay.toMillis())
                 } else {
                     queue.handBack(held, handBackDelay.toMillis(), storable("waiting for a runner whose graph has node $missing"))
                 }
@@ -596,6 +646,7 @@ public class Runner<S : AgentState>(
             latest == null -> GraphInput.args(saver.submittedInput(held.runId))
             claimed.wakeUpdate != null -> GraphInput.resume(claimed.wakeUpdate!!)
             timer != null -> {
+                if (saver.deliverKeptSignal(held.runId)) return ANSWERED
                 if (clock.instant() < timer.at) return sleep(timer)
                 saver.recordTimerFired(held.runId, timer)
                 GraphInput.resume(timer.update)
@@ -611,6 +662,7 @@ public class Runner<S : AgentState>(
 
     /** What to do with a run that has just paused at [checkpoint]. */
     private fun pause(runId: String, checkpoint: Checkpoint): Outcome {
+        if (saver.deliverKeptSignal(runId)) return ANSWERED
         val state = graph.stateGraph.stateFactory().apply(checkpoint.state())
         val timer = timers?.timerFor(checkpoint.nextNodeId(), state) ?: return Outcome(RunStatus.WAITING)
         saver.recordTimer(runId, timer)
@@ -760,6 +812,7 @@ public class Runner<S : AgentState>(
 
     private companion object {
         val LONGEST_SLEEP: Duration = Duration.ofDays(366)
+        val ANSWERED = Outcome(RunStatus.WAITING, answered = true)
     }
 
     private fun daemons(name: String, numbered: Boolean = false): ThreadFactory {

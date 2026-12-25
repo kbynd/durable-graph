@@ -308,6 +308,47 @@ abstract class RunQueueContract {
     }
 
     @Test
+    fun `a run nudged while a worker has it is not left paused, but runnable at once`() {
+        for (status in listOf(RunStatus.WAITING, RunStatus.SLEEPING)) {
+            val q = newQueue()
+            q.submit("r")
+            val first = q.claimOne()
+            assertTrue(q.nudge("r"))
+            assertEquals(RunStatus.RUNNING, q.get("r")!!.status, "the worker keeps it")
+            assertTrue(q.finish(first, status, delayMillis = if (status == RunStatus.SLEEPING) LONG else 0))
+            assertEquals(RunStatus.RUNNABLE, q.get("r")!!.status)
+
+            // The claim used it up.
+            assertTrue(q.finish(q.claimOne(), status, delayMillis = if (status == RunStatus.SLEEPING) LONG else 0))
+            assertEquals(status, q.get("r")!!.status)
+        }
+    }
+
+    @Test
+    fun `a nudge changes no other ending, and nothing without a worker`() {
+        val q = newQueue()
+        assertFalse(q.nudge("r"), "unknown")
+        q.submit("r")
+        assertFalse(q.nudge("r"), "runnable")
+        val retried = q.claimOne()
+        q.nudge("r")
+        q.finish(retried, RunStatus.RUNNABLE, delayMillis = LONG)
+        assertEquals(emptyList(), q.claim("w", LONG, 1), "still held back")
+
+        for (status in listOf(RunStatus.DONE, RunStatus.FAILED)) {
+            q.submit("$status")
+            val lease = q.claimOne()
+            q.nudge("$status")
+            q.finish(lease, status)
+            assertEquals(status, q.get("$status")!!.status)
+        }
+        q.submit("w")
+        q.finish(q.claimOne(), RunStatus.WAITING)
+        assertFalse(q.nudge("w"), "waiting")
+        assertEquals(RunStatus.WAITING, q.get("w")!!.status)
+    }
+
+    @Test
     fun `bad input is refused`() {
         val q = newQueue()
         assertFailsWith<IllegalArgumentException> { q.submit("a\u0000b") }

@@ -2,7 +2,7 @@ package durable
 
 /** For tests and single-process use. Same contract as any durable queue. */
 public class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis) : RunQueue {
-    private class Entry(var info: RunInfo, var dueAt: Long)
+    private class Entry(var info: RunInfo, var dueAt: Long, var nudged: Boolean = false)
 
     private val runs = LinkedHashMap<String, Entry>()
 
@@ -33,6 +33,7 @@ public class InMemoryRunQueue(private val clock: () -> Long = System::currentTim
                     error = null,
                 )
                 entry.dueAt = now + leaseMillis
+                entry.nudged = false
                 Lease(info.runId, owner, entry.info.epoch, entry.info.attempts, maxOf(0, now - due))
             }
     }
@@ -53,8 +54,9 @@ public class InMemoryRunQueue(private val clock: () -> Long = System::currentTim
         requireFinishable(status, delayMillis)
         requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = error)))
         val entry = held(lease) ?: return false
-        entry.info = entry.info.copy(status = status, owner = null, attempts = 0, error = error)
-        entry.dueAt = clock() + delayMillis
+        val again = entry.nudged && (status == RunStatus.WAITING || status == RunStatus.SLEEPING)
+        entry.info = entry.info.copy(status = if (again) RunStatus.RUNNABLE else status, owner = null, attempts = 0, error = error)
+        entry.dueAt = clock() + if (again) 0 else delayMillis
         return true
     }
 
@@ -82,6 +84,13 @@ public class InMemoryRunQueue(private val clock: () -> Long = System::currentTim
         if (entry.info.status !in WAKEABLE) return false
         entry.info = entry.info.copy(status = RunStatus.RUNNABLE, attempts = 0, error = null)
         entry.dueAt = clock()
+        return true
+    }
+
+    @Synchronized
+    override fun nudge(runId: String): Boolean {
+        val entry = runs[runId]?.takeIf { it.info.status == RunStatus.RUNNING } ?: return false
+        entry.nudged = true
         return true
     }
 

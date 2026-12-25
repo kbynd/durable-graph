@@ -1,6 +1,5 @@
 import durable.runner.Effect
 import durable.runner.EffectRetry
-import durable.runner.SignalResult
 import durable.runner.UnknownOutcome
 import durable.runner.effect
 import durable.runner.postgres.PostgresRunnerSettings
@@ -45,8 +44,8 @@ fun main(args: Array<String>) {
     postgresRunner(db, STATE, settings) { saver -> refundGraph(saver) }.use { runner ->
         runner.start()
         println("submitted: ${runner.submit("refund-1", mapOf("amount" to 120))}")
-        // A person approves. The run may not have paused yet, so try until it takes the answer.
-        while (runner.signal("refund-1", "approval-1") == SignalResult.NOT_WAITING) Thread.sleep(100)
+        // A person approves. If the run has not paused yet, the answer is kept for it.
+        runner.signalOrKeep("refund-1", "approval-1", node = "pay")
         println("done: ${runner.await("refund-1", Duration.ofMinutes(1)).data()["receipt"]}")
     }
 }

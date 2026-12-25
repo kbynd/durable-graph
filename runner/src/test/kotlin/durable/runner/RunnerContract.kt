@@ -638,6 +638,164 @@ abstract class RunnerContract {
     }
 
     @Test
+    fun `a signal kept before the run starts answers its pause, and no other`() {
+        val b = newBackend()
+        val w = twoPauses(b)
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signalOrKeep("r", "s", "C"), "never submitted")
+        w.runner.submit("r")
+        val log = b.store.read("r")
+        assertEquals(SignalResult.KEPT, w.runner.signalOrKeep("r", "s", "C", visit("two")))
+        assertEquals(SignalResult.DUPLICATE, w.runner.signalOrKeep("r", "s", "C", visit("again")))
+        assertEquals(log, b.store.read("r"), "the run's own log is left alone")
+
+        w.drive("r", RunStatus.WAITING)
+        assertEquals(listOf("A"), b.store.lastVisits("r"), "it waits before B, which has no answer")
+        assertEquals(SignalResult.DELIVERED, w.runner.signalOrKeep("r", "t", "B", visit("one")))
+        w.drive("r", RunStatus.DONE)
+
+        assertEquals(listOf("A", "one", "B", "two", "C"), b.store.lastVisits("r"))
+        assertEquals(SignalResult.DUPLICATE, w.runner.signal("r", "s"), "delivered, as if by signal")
+        assertEquals(SignalResult.DUPLICATE, w.runner.signalOrKeep("r", "s", "C"))
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signalOrKeep("r", "u", "C"), "done")
+    }
+
+    @Test
+    fun `a signal that arrives while the node before its pause runs is kept`() {
+        val b = newBackend()
+        val (running, go) = Gate() to Gate()
+        val w = worker(b.store, b.queue) { s ->
+            chain(s, { if (it.node == "A") { running.open(); go.pass() } }) { interruptBefore("B") }
+        }.tracked()
+        w.runner.submit("r")
+        w.runner.poll()
+        running.pass()
+        assertEquals(SignalResult.KEPT, w.runner.signalOrKeep("r", "s", "B", visit("approved")))
+        go.open()
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+        assertEquals(1, b.store.signals("r"))
+    }
+
+    /** Runs [first] once, just before the run is put down: its worker has already looked for kept signals. */
+    private class AboutToPause(private val queue: RunQueue, private val first: () -> Unit) : RunQueue by queue {
+        private val done = AtomicBoolean(false)
+        override fun finish(lease: durable.Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
+            if (!done.getAndSet(true)) first()
+            return queue.finish(lease, status, error, delayMillis)
+        }
+    }
+
+    @Test
+    fun `a signal kept after the worker looked and before the run is paused is not missed`() {
+        val b = newBackend()
+        val sender = pausedBefore(b)
+        val results = mutableListOf<SignalResult>()
+        val w = pausedBefore(b, AboutToPause(b.queue) { results += sender.runner.signalOrKeep("r", "s", "B", visit("approved")) })
+        w.runner.submit("r")
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf(SignalResult.KEPT), results)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+    }
+
+    /** The first worker to put a run down dies instead. */
+    private class DiesOnFinish(private val queue: RunQueue) : RunQueue by queue {
+        private val dead = AtomicBoolean(false)
+        override fun finish(lease: durable.Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
+            if (!dead.getAndSet(true)) throw SQLException("gone")
+            return queue.finish(lease, status, error, delayMillis)
+        }
+    }
+
+    @Test
+    fun `a kept signal whose worker dies after taking it is not lost, nor taken twice`() {
+        val b = newBackend()
+        val w = pausedBefore(b, DiesOnFinish(b.queue))
+        w.runner.submit("r")
+        w.runner.signalOrKeep("r", "s", "B", visit("approved"))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+        assertEquals(1, b.store.signals("r"))
+    }
+
+    @Test
+    fun `kept signals answer the passes of a loop in order, one each`() {
+        val b = newBackend()
+        // Interrupts itself until approved, so each answer without approval brings it back.
+        val w = worker(b.store, b.queue) { saver -> approvalGraph(saver, calls::add) }.tracked()
+        w.runner.submit("r")
+        assertEquals(SignalResult.KEPT, w.runner.signalOrKeep("r", "no", "A"))
+        assertEquals(SignalResult.KEPT, w.runner.signalOrKeep("r", "yes", "A", mapOf("approved" to true)))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A"), called("r"))
+        assertEquals(2, b.store.signals("r"))
+    }
+
+    @Test
+    fun `a kept signal goes before the pause's timer`() {
+        val b = newBackend()
+        val w = worker(b.store, b.queue, timers = { _, _ -> Timer(Instant.now().plusSeconds(3600), visit("timer")) }) {
+            chain(it, calls::add) { interruptBefore("B") }
+        }.tracked()
+        w.runner.submit("r")
+        w.runner.signalOrKeep("r", "s", "B", visit("approved"))
+        w.drive("r", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("r"))
+
+        // Kept after the worker looked: the timer is already set, and the run asleep.
+        val late = worker(
+            b.store, AboutToPause(b.queue) { w.runner.signalOrKeep("q", "s", "B", visit("approved")) },
+            timers = { _, _ -> Timer(Instant.now().plusSeconds(3600), visit("timer")) },
+        ) { chain(it, calls::add) { interruptBefore("B") } }.tracked()
+        w.runner.submit("q")
+        late.drive("q", RunStatus.DONE)
+        assertEquals(listOf("A", "approved", "B", "C"), b.store.lastVisits("q"))
+    }
+
+    @Test
+    fun `signals sent at any moment of a run are each taken once`() {
+        val b = newBackend()
+        val w = twoPauses(b)
+        val sender = twoPauses(b)
+        w.runner.start()
+        repeat(25) { round ->
+            val id = "r$round"
+            w.runner.submit(id)
+            val nodes = listOf("B", "C")
+            together(4) { n ->
+                Thread.sleep((round * 3 + n * 7) % 40L)
+                // Each is sent twice, by two callers at once.
+                sender.runner.signalOrKeep(id, "s${n % 2}", nodes[n % 2], visit("for ${nodes[n % 2]}"))
+            }.let { results -> assertFalse(SignalResult.NOT_WAITING in results, "$results") }
+            val end = w.runner.await(id, Duration.ofSeconds(20))
+            assertEquals(listOf("A", "for B", "B", "for C", "C"), end.visits())
+            assertEquals(2, b.store.signals(id))
+        }
+    }
+
+    @Test
+    fun `a signal is not kept for a run that has ended, nor for a node that is not there`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        assertFailsWith<IllegalArgumentException> { w.runner.signalOrKeep("r", "s", "Bee") }
+        w.runner.cancel("r")
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signalOrKeep("r", "s", "B"))
+        assertEquals(listOf("r"), (b.store as RunCatalog).runIds("r"), "nothing was written")
+    }
+
+    @Test
+    fun `kept signals are erased with their run`() {
+        val b = newBackend()
+        val w = pausedBefore(b)
+        w.runner.submit("r")
+        w.runner.signalOrKeep("r", "s", "B", visit("something personal"))
+        assertEquals(2, (b.store as RunCatalog).runIds("r").size)
+        (b.store as ErasableStore).erase("r")
+        assertEquals(emptyList(), (b.store as RunCatalog).runIds("r"))
+        assertEquals(SignalResult.NOT_WAITING, w.runner.signalOrKeep("r", "t", "B"))
+    }
+
+    @Test
     fun `an erased run takes no signal`() {
         val b = newBackend()
         val w = pausedBefore(b)

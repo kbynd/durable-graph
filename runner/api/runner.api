@@ -87,6 +87,8 @@ public final class durable/runner/Runner : java/lang/AutoCloseable {
 	public final fun resolveEffect (Ljava/lang/String;Ljava/lang/String;Ldurable/runner/EffectResolution;)Z
 	public final fun signal (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;)Ldurable/runner/SignalResult;
 	public static synthetic fun signal$default (Ldurable/runner/Runner;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;ILjava/lang/Object;)Ldurable/runner/SignalResult;
+	public final fun signalOrKeep (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ldurable/runner/SignalResult;
+	public static synthetic fun signalOrKeep$default (Ldurable/runner/Runner;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Ldurable/runner/SignalResult;
 	public final fun start ()V
 	public final fun status (Ljava/lang/String;)Ldurable/RunInfo;
 	public final fun submit (Ljava/lang/String;Ljava/util/Map;Ldurable/Subject;)Z
@@ -165,6 +167,7 @@ public class durable/runner/RunnerSettings {
 public final class durable/runner/SignalResult : java/lang/Enum {
 	public static final field DELIVERED Ldurable/runner/SignalResult;
 	public static final field DUPLICATE Ldurable/runner/SignalResult;
+	public static final field KEPT Ldurable/runner/SignalResult;
 	public static final field NOT_WAITING Ldurable/runner/SignalResult;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Ldurable/runner/SignalResult;
