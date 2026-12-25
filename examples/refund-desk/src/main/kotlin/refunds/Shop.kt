@@ -11,7 +11,7 @@ class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
 
     /** What to make go wrong, to see what the library does about it. */
     data class Knobs(
-        /** How long the payment provider takes to answer, after it has moved the money. */
+        /** How long the payment provider takes to answer, after it has moved the money or given a voucher. */
         val paymentDelayMillis: Long = System.getenv("PAYMENT_DELAY_MS")?.toLong() ?: 0,
     )
 
@@ -23,6 +23,7 @@ class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
             st.execute("CREATE TABLE IF NOT EXISTS shop_payments (idempotency_key TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount INT NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS shop_fraud_calls (order_id TEXT PRIMARY KEY, calls INT NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS shop_messages (idempotency_key TEXT PRIMARY KEY, customer TEXT NOT NULL, body TEXT NOT NULL)")
+            st.execute("CREATE TABLE IF NOT EXISTS shop_vouchers (order_id TEXT PRIMARY KEY, idempotency_key TEXT NOT NULL)")
             st.execute("CREATE TABLE IF NOT EXISTS shop_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
             st.execute(
                 """
@@ -62,6 +63,23 @@ class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
             }
         }
     }
+
+    fun orders(customer: String): List<Order> =
+        rows("SELECT id FROM shop_orders WHERE customer = ? ORDER BY id", customer).map(::order)
+
+    /**
+     * Gives a voucher for [orderId], one at most whoever asks and however often. True if it is this
+     * request's, also when a request with the same [key] is made again. The delay is as in [refund].
+     */
+    fun giveVoucher(orderId: String, key: String): Boolean {
+        update("INSERT INTO shop_vouchers VALUES (?, ?) ON CONFLICT (order_id) DO NOTHING", orderId, key)
+        Thread.sleep(knobs.paymentDelayMillis)
+        return rows("SELECT idempotency_key FROM shop_vouchers WHERE order_id = ?", orderId).single() == key
+    }
+
+    /** The orders for which [customer] was given a voucher. */
+    fun vouchers(customer: String): List<String> =
+        rows("SELECT order_id FROM shop_vouchers JOIN shop_orders ON id = order_id WHERE customer = ? ORDER BY 1", customer)
 
     /** A fraud service that, for some orders, fails the first time it is asked. */
     fun fraudScore(order: Order): Int {
@@ -103,9 +121,10 @@ class Shop(private val ds: DataSource, private val knobs: Knobs = Knobs()) {
         }
     }
 
-    private fun rows(sql: String): List<String> = ds.connection.use { c ->
-        c.createStatement().use { st ->
-            st.executeQuery(sql).use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() }
+    private fun rows(sql: String, vararg values: String): List<String> = ds.connection.use { c ->
+        c.prepareStatement(sql).use { ps ->
+            values.forEachIndexed { i, v -> ps.setString(i + 1, v) }
+            ps.executeQuery().use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toList() }
         }
     }
 }

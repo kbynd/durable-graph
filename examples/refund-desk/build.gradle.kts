@@ -16,6 +16,11 @@ dependencies {
     // The assessing agent and what the shop remembers about a customer.
     implementation(project(":adk-session"))
     implementation(project(":graph-context"))
+    // The chat with a customer: LangGraph4j's ready-made agent, with protected tools and a managed context.
+    implementation(project(":agent-tools"))
+    implementation(project(":managed-context"))
+    implementation("dev.langchain4j:langchain4j-open-ai:${property("langchain4jVersion")}")
+    implementation("com.google.adk:google-adk-langchain4j:${property("adkVersion")}")
     // Metrics and spans, printed by the OpenTelemetry SDK.
     implementation(project(":otel"))
     implementation("io.opentelemetry:opentelemetry-sdk:1.45.0")
