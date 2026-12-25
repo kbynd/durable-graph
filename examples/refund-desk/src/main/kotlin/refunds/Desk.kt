@@ -116,10 +116,10 @@ class Desk(
         },
     )
 
-    /** What the shop knows now, for the chat's record. Read afresh each time, so that it is never what was once said. */
-    private val facts: Facts = { customer ->
+    /** What the shop knows now, for the chat's record. Looked up before each answer, so that it is never what was once said. */
+    private fun facts(customer: String): Map<String, Any> {
         val cases = shop.orders(customer).mapNotNull { order -> progress(order.id)?.let { "${order.id} $it" } }
-        mapOf(
+        return mapOf(
             CASES to cases.joinToString().ifEmpty { "none" },
             VOUCHERS to shop.vouchers(customer).joinToString { "10 euros for $it" }.ifEmpty { "none" },
         )
@@ -129,7 +129,7 @@ class Desk(
 
     /** Answers customers' messages. It has a queue of its own: a runner takes any new run it finds in its queue. */
     val chats = Runner(
-        chatAgent(chatSaver, sessions, CaseTools(shop, facts, ::openAgain), VoucherTools(shop, facts), chatModels),
+        chatAgent(chatSaver, sessions, CaseTools(shop, ::openAgain), VoucherTools(shop), chatModels, ::facts),
         chatSaver, store, PostgresRunQueue(pool, name = "chats"),
         RunnerSettings<AgentExecutor.State>().also { s ->
             s.lease = lease
@@ -161,7 +161,7 @@ class Desk(
     fun say(customer: String, text: String, messageId: String = UUID.randomUUID().toString()): String {
         require(shop.orders(customer).isNotEmpty()) { "there is no customer $customer" }
         val run = "$MESSAGE_PREFIX$customer-$messageId"
-        val input = facts(customer) + mapOf(
+        val input = mapOf(
             "messages" to customerMessage(text, messageId),
             CUSTOMER to customer,
             CONVERSATION to conversation(customer),

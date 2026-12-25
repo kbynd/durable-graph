@@ -110,7 +110,7 @@ desk vouchers ana
 
 `Chat.kt` is LangGraph4j's ready-made agent with two additions:
 
-- **A managed context.** Each message is a run of its own. The model gets the latest messages, a summary of the older ones, and a record of the customer's cases and vouchers that the desk reads from the shop for each message.
+- **A managed context.** Each message is a run of its own. The model gets the latest messages, a summary of the older ones, and a record of the customer's cases and vouchers that the desk looks up in the shop before each answer.
 - **Protected tools.** Opening a case twice does no harm, so `openRefund` is an ordinary tool. A voucher is money: `giveVoucher` is recorded before and after, like the payment.
 
 Which customer is asking comes from the run's state, never from the model.
@@ -172,7 +172,7 @@ The worker prints the library's metrics and a span for each time it holds a case
 - **Name the pause you answer** (`node =` in `signal`), or a late answer can approve something else.
 - **Stack the stores in the right order** (`Desk.kt`): archiving on the database, offloading on top, and everything else reading through the top one.
 - **Give each graph its own queue** (`Desk.kt`): a runner takes any new run it finds in its queue.
-- **Give a chat its facts with every message** (`Desk.say`), and have a tool that changes one update it (`answer` in `Chat.kt`).
+- **Look up what a chat must get right** (`lookUpFacts` in `Chat.kt`), and leave the rest to the summary.
 - **The two parallel checks are retried together.** Naming either of them in `nodeRetry` sets the policy for both.
 
 ## Not in the example

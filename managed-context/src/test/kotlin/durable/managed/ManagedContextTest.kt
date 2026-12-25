@@ -60,6 +60,7 @@ import java.time.Duration
 import java.time.Instant
 import java.util.Collections
 import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -123,10 +124,11 @@ open class ManagedContextTest {
 
     private val parrot = Parrot()
 
-    private fun context(sessions: LogSessionService, conversation: Boolean = false, retain: Int = 4, tokens: Int = 100): ManagedContext {
+    private fun context(sessions: LogSessionService, conversation: Boolean = false, retain: Int = 4, tokens: Int = 100, lookUp: ((AgentExecutor.State) -> Map<String, Any>)? = null): ManagedContext {
         val settings = ManagedContextSettings()
         settings.facts = listOf("order", "amount")
         settings.memory = listOf("language")
+        settings.lookUpFacts = lookUp
         if (conversation) settings.conversationKey = "chat"
         return ManagedContext(sessions, TailRetentionEventCompactor(LlmEventSummarizer(parrot), retain, tokens), "shop", "customer", settings)
     }
@@ -137,10 +139,11 @@ open class ManagedContextTest {
         sessions: LogSessionService = LogSessionService(store),
         retain: Int = 4,
         settings: RunnerSettings<AgentExecutor.State>.() -> Unit = {},
+        lookUp: ((AgentExecutor.State) -> Map<String, Any>)? = null,
         tools: AgentExecutor.Builder.(EventLogCheckpointSaver<AgentExecutor.State>) -> Unit = {},
     ): Runner<AgentExecutor.State> {
         val saver = EventLogCheckpointSaver(store, serializer, allowedStateClasses = listOf("dev.langchain4j.**"))
-        val app = AgentExecutor.builder().stateSerializer(serializer).chatModel(model).managedContext(context(sessions, conversation = true, retain = retain))
+        val app = AgentExecutor.builder().stateSerializer(serializer).chatModel(model).managedContext(context(sessions, conversation = true, retain = retain, lookUp = lookUp))
             .also { it.tools(saver) }.build().compile(CompileConfig.builder().checkpointSaver(saver).releaseThread(false).build())
         val s = RunnerSettings<AgentExecutor.State>()
         s.lease = Duration.ofMillis(900)
@@ -212,6 +215,69 @@ open class ManagedContextTest {
         assertFalse("amount" in model.record())
         assertFalse(session("chat-ana").state().containsKey("amount"))
         assertEquals(listOf("hello", "ok", "hello again"), model.said())
+    }
+
+    /** Changes what [lookUp][ManagedContextSettings.lookUpFacts] finds, and tells the graph nothing about it. */
+    class Shop {
+        val amounts = ConcurrentHashMap(mapOf("ana" to 900))
+        @Tool("takes something off")
+        fun reduce(@P(name = "to", value = "to") to: Int): String { amounts["ana"] = to; return "reduced" }
+        fun facts(state: AgentExecutor.State): Map<String, Any> = amounts[state.value<String>("customer").get()]?.let { mapOf("amount" to it) }.orEmpty()
+    }
+
+    @Test
+    fun `facts are looked up before each call of the model, and count more than the state's`() {
+        val shop = Shop()
+        val model = Model { sent -> if (sent.last().text() == "less please") AiMessage.from(ToolExecutionRequest.builder().id("1").name("reduce").arguments("{\"to\": 850}").build()) else AiMessage.from("ok") }
+        val r = runner(model, lookUp = shop::facts) { toolsFromObject(shop) }.also { it.start() }
+        r.say("r1", "less please", mapOf("order" to "A-1", "amount" to 1))
+        val records = model.sent.map { sent -> sent.map { it.text() }.single { it.startsWith("Current record") } }
+        assertContains(records[0], "- order: A-1\n- amount: 900\n", message = "the state still gives what is not looked up")
+        assertContains(records[1], "- amount: 850\n", message = "after the tool, in the same run")
+        assertEquals(850, session("chat-ana").state()["amount"])
+
+        // Changed, and then gone, without a word in the chat or the state.
+        shop.amounts["ana"] = 0
+        r.say("r2", "and now?")
+        assertContains(model.record(), "- amount: 0\n")
+        shop.amounts.remove("ana")
+        r.say("r3", "and now?")
+        assertFalse("amount" in model.record())
+        assertFalse(session("chat-ana").state().containsKey("amount"))
+    }
+
+    @Test
+    fun `a run that waited for a person goes on with the facts of that moment`() {
+        val shop = Shop()
+        val model = Model { sent -> if (sent.last().text() == "look it up") ask("1") else AiMessage.from("ok") }
+        val r = runner(model, lookUp = shop::facts) { effectTools(it, Broken(), mapOf("look" to Effect(EffectRetry.With(RetryPolicy.exponential(3, Duration.ofMillis(10))), UnknownOutcome.PAUSE))) }.also { it.start() }
+        r.say("r1", "look it up", expected = RunStatus.WAITING)
+        shop.amounts["ana"] = 70
+        assertTrue(r.resolveEffect("r1", r.unresolvedEffects("r1").single().key, toolDone("found by hand")))
+        await("the run") { queue.get("r1")!!.status == RunStatus.DONE }
+        assertContains(model.record(), "- amount: 70\n")
+    }
+
+    @Test
+    fun `without its facts the model is not called, and a retry leaves one copy of the message`() {
+        val asked = AtomicInteger()
+        val model = Model()
+        val r = runner(model, settings = { retry = RetryPolicy.exponential(3, Duration.ofMillis(10)) }, lookUp = { if (asked.incrementAndGet() == 1) error("the shop is down") else mapOf("amount" to 5) })
+        r.start()
+        r.say("r1", "hello")
+        assertEquals(2, asked.get())
+        assertEquals(1, model.sent.size)
+        assertEquals(listOf("hello"), model.said())
+        assertContains(model.record(), "- amount: 5\n")
+    }
+
+    @Test
+    fun `a looked up name that is not a fact is refused, not left out in silence`() {
+        val model = Model()
+        runner(model, lookUp = { mapOf("ammount" to "a secret") }).also { it.start() }.say("r1", "hello", expected = RunStatus.FAILED)
+        assertContains(queue.get("r1")!!.error!!, "ammount")
+        assertFalse("a secret" in queue.get("r1")!!.error!!)
+        assertEquals(0, model.sent.size)
     }
 
     @Test

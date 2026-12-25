@@ -36,13 +36,12 @@ import io.reactivex.rxjava3.core.Flowable
 import org.bsc.langgraph4j.CompileConfig
 import org.bsc.langgraph4j.CompiledGraph
 import org.bsc.langgraph4j.agentexecutor.AgentExecutor
-import org.bsc.langgraph4j.langchain4j.tool.LC4jToolResponseBuilder
 
 /** Keys of a chat's state. */
 const val CUSTOMER = "customer"
 const val CONVERSATION = "conversation"
 
-/** What the model must know exactly: read from the shop for each message, never from the chat. */
+/** What the model must know exactly: looked up in the shop before each answer, never taken from the chat. */
 const val CASES = "refundCases"
 const val VOUCHERS = "vouchersGiven"
 
@@ -59,9 +58,11 @@ fun chatAgent(
     cases: CaseTools,
     vouchers: VoucherTools,
     models: ChatModels,
+    facts: (customer: String) -> Map<String, Any>,
 ): CompiledGraph<AgentExecutor.State> {
     val settings = ManagedContextSettings()
     settings.facts = listOf(CASES, VOUCHERS)
+    settings.lookUpFacts = { state -> facts(state.value<String>(CUSTOMER).get()) }
     settings.memory = listOf(REFUNDED)
     settings.conversationKey = CONVERSATION
     // The numbers are low, so that this small example has something to summarise.
@@ -85,36 +86,29 @@ fun chatAgent(
         .compile(CompileConfig.builder().checkpointSaver(saver).build())
 }
 
-/** What the shop knows about a customer's cases and vouchers now, as a chat is told it. */
-typealias Facts = (customer: String) -> Map<String, Any>
-
 /** Whose chat this is comes from the run's state, never from the model, which a customer can talk into anything. */
 private fun Shop.orderOf(parameters: InvocationParameters, order: String): Shop.Order? =
     orders(parameters.get<String>(CUSTOMER)).firstOrNull { it.id == order }
 
-/** Tells the model [text], and has the record it is given next show what the tool changed. */
-private fun InvocationParameters.answer(facts: Facts, text: String): String =
-    LC4jToolResponseBuilder.of(this).update(facts(get(CUSTOMER))).buildAndReturn(text)
-
 private const val NOT_YOURS = "this customer has no such order"
 
 /** Harmless: opening a case again changes nothing, so this may run twice and needs no protection. */
-class CaseTools(private val shop: Shop, private val facts: Facts, private val open: (String) -> Boolean) {
+class CaseTools(private val shop: Shop, private val open: (String) -> Boolean) {
     @Tool("Opens a refund case for one of the customer's orders")
     fun openRefund(@P(name = "order", value = "the order's number, such as A-100") order: String, parameters: InvocationParameters): String {
         shop.orderOf(parameters, order) ?: return NOT_YOURS
         if (!open(order)) return "there was a case for $order, which was erased, and it cannot be opened again"
-        return parameters.answer(facts, "a refund case for $order is open; the customer gets a message when it is decided")
+        return "a refund case for $order is open; the customer gets a message when it is decided"
     }
 }
 
 /** Moves value, so each call is recorded in the log before and after. "One for each order" is the shop's rule, not the log's. */
-class VoucherTools(private val shop: Shop, private val facts: Facts) {
+class VoucherTools(private val shop: Shop) {
     @Tool("Gives the customer a voucher of 10 euros to make up for trouble with an order")
     fun giveVoucher(@P(name = "order", value = "the order's number, such as A-100") order: String, parameters: InvocationParameters): String {
         shop.orderOf(parameters, order) ?: return NOT_YOURS
         val given = shop.giveVoucher(order, parameters.toolIdempotencyKey())
-        return parameters.answer(facts, if (given) "a voucher of 10 euros for $order was given" else "there was a voucher for $order already; there is only one for each order")
+        return if (given) "a voucher of 10 euros for $order was given" else "there was a voucher for $order already; there is only one for each order"
     }
 }
 

@@ -146,6 +146,8 @@ class ChatTest {
         assertTrue(second.resolveVoucher("ana", given = true))
         await("the answer") { second.reply(asked) != null }
         assertEquals("Done: the voucher of 10 euros was given.", second.reply(asked))
+        val told = second.chatState(asked)!!.value<String>(MANAGED_CONTEXT_KEY).get()
+        assertContains(told, "vouchersGiven: 10 euros for A-100", message = "as things were when it went on, not when it was asked")
         assertEquals(listOf("A-100"), second.shop.vouchers("ana"))
     }
 }
