@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 /** A made-up refund conversation, a run for each message. Earlier replies are written; the model answers the questions. */
 @EnabledIfEnvironmentVariable(named = "DURABLE_MODEL", matches = ".+")
 class ManagedContextModelTest {
-    private val written = buildMap {
+    private val written = buildMap<String, String> {
         put("I want to return order A-1047, an espresso machine. I paid 900 euros.", "I have found order A-1047. The refund would be 900 euros.")
         put("The steam wand leaks.", "I am sorry about that. I have noted that the steam wand leaks.")
         put("This has been a real nuisance.", "To make up for it, I promise you a free descaling kit.")
@@ -38,7 +38,7 @@ class ManagedContextModelTest {
                 "On question $n: none of these affects your return. You can read about them on our website under customer service.",
             )
         }
-    }
+    }.toMutableMap()
 
     @Test
     fun `facts and memory are answered right after the conversation was summarised`() {
@@ -54,7 +54,7 @@ class ManagedContextModelTest {
             }
         }
         val settings = ManagedContextSettings()
-        settings.facts = listOf("orderId", "refundAmountEuros")
+        settings.facts = listOf("orderId", "refundAmountEuros", "refundStatus")
         settings.memory = listOf("preferredContact")
         settings.conversationKey = "conversation"
         val context = ManagedContext(sessions, TailRetentionEventCompactor(LlmEventSummarizer(summaries), 6, 600), "shop", "customer", settings)
@@ -62,9 +62,9 @@ class ManagedContextModelTest {
             .systemMessage(SystemMessage.from("You are a shop's refund agent. Answer the customer's question in one short sentence, only from what you were given. If you were not given it, answer UNKNOWN."))
             .build().compile()
         var run = 0
-        fun say(text: String, amount: Int): String {
+        fun say(text: String, amount: Int, status: String = "being looked at"): String {
             val id = "m${++run}"
-            val input = mapOf("messages" to customerMessage(text, id), "customer" to "ana", "conversation" to "c", "orderId" to "A-1047", "refundAmountEuros" to amount)
+            val input = mapOf("messages" to customerMessage(text, id), "customer" to "ana", "conversation" to "c", "orderId" to "A-1047", "refundAmountEuros" to amount, "refundStatus" to status)
             return app.invoke(GraphInput.args(input), RunnableConfig.builder().threadId(id).build()).get().finalResponse().get()
         }
         written.keys.forEach { say(it, 900) }
@@ -77,11 +77,17 @@ class ManagedContextModelTest {
         for (question in listOf("What did I say was wrong with it?", "What did you promise me to make up for the trouble?", "On which day will it be collected?")) {
             println("  only in the chat: $question -> ${say(question, 850)}")
         }
+        // It changed without a word in the chat, whose latest messages still say the opposite.
+        written["Is my refund still being looked at?"] = "Yes, your refund is still being looked at. You get a message once it is decided."
+        say("Is my refund still being looked at?", 850)
+        val status = say("Any news on my refund?", 850, "paid out")
+        println("  changed silently: $status")
         println("  ${summaries.calls} summaries; input tokens of the answers: $sizes")
         if (Models.judgeAnswers) {
             assertContains(amount, "850")
             assertContains(order, "A-1047")
             assertContains(contact.lowercase(), "email")
+            assertContains(status.lowercase(), "paid")
         }
     }
 }

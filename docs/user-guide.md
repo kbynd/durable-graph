@@ -872,26 +872,30 @@ runner.submit("chat-42-$messageId", mapOf(
 ), Subject.known("user-1"))
 ```
 
-Before each call the model is given a **record**, then the messages the summary does not cover:
+Before each call the model is given the summary, the messages it does not cover, and then, just before the message to answer, a **record**:
 
 ```
-Current record, which replaces anything said earlier in the conversation:
+Earlier in this conversation (summary):
+...
+(the latest messages, as they were said)
+Current record, read just now. It is newer than everything above: where they differ, the record is right.
 - orderId: A-1
 - refundAmount: 850
 Known about this customer:
 - language: de
-Earlier in this conversation (summary):
-...
+(the message to answer)
 ```
+
+The record's place matters. When a case had been decided without a word in the chat, `gpt-4o-mini` gave the outdated answer 40 times of 40 with the record at the top, and the right one 40 times of 40 with it here.
 
 | | Owned by | Also found in |
 | --- | --- | --- |
 | This run's messages, and the facts | The graph's state | The ADK session (messages as they were, facts as session state) |
 | Earlier runs' messages, and the summary | The ADK session | |
 | What is remembered about the customer | The ADK [user state](#long-term-user-context) | |
-| The record the model was last given | | The graph's state, as `managedContext` |
+| The summary and record the model was last given | | The graph's state, as `managedContext` |
 
-- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact that a run's state does not hold is not told, so give each run the current ones.
+- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact that a run's state does not hold is not told, so give each run the current ones. A tool that changes one should update it in the state too. A run that waited for a person goes on with the facts it was submitted with.
 - **A changed value needs nothing more**: the record says the new one and that it counts. A customer who corrects themselves just sends another message.
 - **A message taken back is another matter.** If one that was already copied is changed or removed in the graph's state, the conversation goes on in a new session with the messages that still stand, because a summary may repeat what was removed. It costs one new summary. The old session is not sent to a model again but stays in the log: this is not [erasing](#deleting-user-data).
 - **An answer is recorded as soon as it is there.** If a worker is lost before its next checkpoint, the next one uses it and does not ask the model again.
