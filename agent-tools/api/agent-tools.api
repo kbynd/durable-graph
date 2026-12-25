@@ -1,0 +1,7 @@
+public final class durable/tools/EffectToolsKt {
+	public static final fun effectTool (Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;Ldurable/saver/EventLogCheckpointSaver;Ldev/langchain4j/agent/tool/ToolSpecification;Ldev/langchain4j/service/tool/ToolExecutor;Ldurable/runner/Effect;)Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;
+	public static final fun effectTools (Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;Ldurable/saver/EventLogCheckpointSaver;Ljava/lang/Object;Ljava/util/Map;)Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;
+	public static final fun toolDone (Ljava/lang/String;)Ldurable/runner/EffectResolution$Done;
+	public static final fun toolIdempotencyKey (Ldev/langchain4j/invocation/InvocationParameters;)Ljava/lang/String;
+}
+

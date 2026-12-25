@@ -5,6 +5,8 @@ include("testkit")
 include("store-postgres")
 include("checkpoint-saver")
 include("runner")
+// Protects the dangerous tools of LangGraph4j's stock agent.
+include("agent-tools")
 include("adk-session")
 include("graph-context")
 // Reports metrics and spans to OpenTelemetry.
