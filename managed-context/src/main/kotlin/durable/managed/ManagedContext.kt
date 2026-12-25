@@ -44,11 +44,27 @@ private const val REPLACED_BY = "durable.replacedBy"
 /** What a [ManagedContext] tells the model besides the conversation. It is read once, when that is made. */
 public class ManagedContextSettings {
     /**
-     * Keys of the graph's state whose values the model must know exactly, such as an amount or an
-     * order number, and what they are now. They are sent with every call as they are at that moment, and one that is no
-     * longer in the state is no longer sent.
+     * What the model must know exactly, such as an amount or an order number: keys of the graph's
+     * state, or names that [lookUpFacts] gives a value. They are sent with every call as they are at
+     * that moment, and one that has no value any more is no longer sent.
      */
     public var facts: List<String> = emptyList()
+
+    /**
+     * Gives the values of [facts] that live outside the graph, such as an order's status in the
+     * shop's database. It is asked right before each call of the model, so also after a tool has
+     * changed something, and when a run goes on that waited for a person. Null, the default: all
+     * facts come from the graph's state.
+     *
+     * A value it returns counts more than the state's. A fact it leaves out is taken from the state,
+     * so do not keep a second copy there. A name that is not in [facts] is refused, so that nothing is
+     * told, or left out, by mistake.
+     *
+     * Take the customer from the state it is given, never from a message. It should only read: a step
+     * that is run again asks again. It holds the worker up, so give it a timeout. If it throws, the
+     * model is not called, and the step fails like any other.
+     */
+    public var lookUpFacts: ((AgentExecutor.State) -> Map<String, Any>)? = null
 
     /** Keys of the customer's ADK user state ([LogSessionService.userState]) to tell the model. The others are not sent. */
     public var memory: List<String> = emptyList()
@@ -69,8 +85,9 @@ public class ManagedContextSettings {
  * session, and [compactor] may summarise the older ones there. The model is then given:
  *
  * - the summary, and the messages it does not cover, as they were said;
- * - just before the message to answer, a **record**: the facts as they are in the graph's state
- *   now, and what is remembered about the customer.
+ * - just before the message to answer, a **record**: the facts as they are now, in the graph's
+ *   state or where [ManagedContextSettings.lookUpFacts] finds them, and what is remembered about
+ *   the customer.
  *
  * **Who owns what.** The graph's state owns its messages and facts, and the session has a copy.
  * The session owns the summary, and the user state the memory; the graph gets a copy of what was
@@ -96,6 +113,7 @@ public class ManagedContext(
     settings: ManagedContextSettings = ManagedContextSettings(),
 ) {
     private val facts = settings.facts.toList()
+    private val lookUpFacts = settings.lookUpFacts
     private val memory = settings.memory.toList()
     private val conversationKey = settings.conversationKey
 
@@ -144,12 +162,14 @@ public class ManagedContext(
             (reply.message as? AiMessage)?.let { return CompletableFuture.completedFuture(answer(it, reply.record.orEmpty())) }
         }
         if (same < mine.size) session = replace(session, conversation, dropped = mine.drop(same).map { it.event.id() }.toSet())
-        syncFacts(session, state, run)
         messages.drop(same).forEach { copy(session, run, it) }
         compactor.compact(session, sessions).blockingAwait()
+        // Only now: a summary can take seconds, and the facts are to be as new as they can be.
+        val now = facts(state)
+        syncFacts(session, now, run)
 
         val summary = summary(session)?.let { "Earlier in this conversation (summary):\n${it.compactedContent().text()}\n" }
-        val facts = record(session, state)
+        val facts = record(session, now)
         val record = summary.orEmpty() + facts
         val (earlier, current) = recent(session, run, messages)
         // Next to the question, not first: a model that reads an old value after the record believes the old one.
@@ -238,9 +258,8 @@ public class ManagedContext(
         return new
     }
 
-    /** The graph's facts in the session's state, where an ADK agent of the same conversation finds them. */
-    private fun syncFacts(session: Session, state: AgentExecutor.State, run: String) {
-        val now = facts(state)
+    /** The facts in the session's state, where an ADK agent of the same conversation finds them. */
+    private fun syncFacts(session: Session, now: Map<String, Any>, run: String) {
         val changes = ConcurrentHashMap<String, Any>()
         now.forEach { (key, value) -> if (session.state()[key]?.toString() != value.toString()) changes[key] = value }
         facts.filter { it !in now && session.state().containsKey(it) }.forEach { changes[it] = State.REMOVED }
@@ -250,15 +269,20 @@ public class ManagedContext(
     // ---- what the model is told
 
     /** Values that JSON gives back as they were, or their text. */
-    private fun facts(state: AgentExecutor.State): Map<String, Any> = facts.mapNotNull { key ->
-        state.value<Any>(key).orElse(null)?.let { key to if (it is Int || it is Long || it is Boolean) it else it.toString() }
-    }.toMap()
+    private fun facts(state: AgentExecutor.State): Map<String, Any> {
+        val found = lookUpFacts?.invoke(state).orEmpty()
+        val unknown = found.keys - facts.toSet()
+        require(unknown.isEmpty()) { "lookUpFacts gave $unknown, which ManagedContextSettings.facts does not list" }
+        return facts.mapNotNull { key ->
+            (found[key] ?: state.value<Any>(key).orElse(null))?.let { key to if (it is Int || it is Long || it is Boolean) it else it.toString() }
+        }.toMap()
+    }
 
-    private fun record(session: Session, state: AgentExecutor.State) = buildString {
+    private fun record(session: Session, facts: Map<String, Any>) = buildString {
         // One line each: a value that holds line breaks must not look like a fact of its own.
         fun line(key: String, value: Any) = append("- $key: ${value.toString().replace(LINE_BREAKS, " ")}\n")
         append("Current record, read just now. It is newer than everything above: where they differ, the record is right.\n")
-        facts(state).forEach { (key, value) -> line(key, value) }
+        facts.forEach { (key, value) -> line(key, value) }
         val known = if (memory.isEmpty()) emptyMap() else sessions.userState(appName, session.userId())
         if (memory.any { it in known }) {
             append("Known about this customer:\n")

@@ -854,7 +854,10 @@ LangGraph4j's ready-made agent sends the model every message, or the last few. T
 
 ```kotlin
 val settings = ManagedContextSettings()
-settings.facts = listOf("orderId", "refundAmount")   // state keys the model must know exactly
+settings.facts = listOf("orderId", "refundAmount")   // what the model must know exactly: state keys, or
+settings.lookUpFacts = { state ->                    // values looked up before each call of the model
+    mapOf("refundAmount" to shop.refundAmount(state.value<String>("orderId").get()))
+}
 settings.memory = listOf("language")                 // user state keys to tell it
 settings.conversationKey = "conversationId"          // state key: one conversation, many runs
 
@@ -864,11 +867,11 @@ val context = ManagedContext(LogSessionService(store, conversations), compactor,
 val agent = AgentExecutor.builder().stateSerializer(messageIdSerializer()).chatModel(model).managedContext(context).build()
     .compile(CompileConfig.builder().checkpointSaver(saver).build())
 
-// One run for each thing the customer says: only the new message, and the facts as they are now
+// One run for each thing the customer says: only the new message, and the facts that are not looked up
 runner.submit("chat-42-$messageId", mapOf(
     "messages" to customerMessage("Where is my refund?", messageId),
     "customerId" to "user-1", "conversationId" to "chat-42",
-    "orderId" to "A-1", "refundAmount" to 850,
+    "orderId" to "A-1",
 ), Subject.known("user-1"))
 ```
 
@@ -890,12 +893,15 @@ The record's place matters. When a case had been decided without a word in the c
 
 | | Owned by | Also found in |
 | --- | --- | --- |
-| This run's messages, and the facts | The graph's state | The ADK session (messages as they were, facts as session state) |
+| This run's messages, and the facts | The graph's state, or your own system for facts that are looked up | The ADK session (messages as they were, facts as session state) |
 | Earlier runs' messages, and the summary | The ADK session | |
 | What is remembered about the customer | The ADK [user state](#long-term-user-context) | |
 | The summary and record the model was last given | | The graph's state, as `managedContext` |
 
-- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact that a run's state does not hold is not told, so give each run the current ones. A tool that changes one should update it in the state too. A run that waited for a person goes on with the facts it was submitted with.
+- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact with no value is not told.
+- **Look up what can change outside the run** with `lookUpFacts`. It is asked right before each call of the model, so the record is right after a tool changed something, and when a run goes on that waited for a person. A fact kept in the state is only as new as the state: give each run the current value, and have a tool that changes it update the state.
+- A lookup counts more than the state. A fact it leaves out is taken from the state, so do not keep a copy there. It may only return names listed in `facts`.
+- **Write a lookup that only reads**, takes the customer from the state and never from a message, and has a timeout. If it throws, the model is not called, and your `retry` policy tries the step again.
 - **A changed value needs nothing more**: the record says the new one and that it counts. A customer who corrects themselves just sends another message.
 - **A message taken back is another matter.** If one that was already copied is changed or removed in the graph's state, the conversation goes on in a new session with the messages that still stand, because a summary may repeat what was removed. It costs one new summary. The old session is not sent to a model again but stays in the log: this is not [erasing](#deleting-user-data).
 - **An answer is recorded as soon as it is there.** If a worker is lost before its next checkpoint, the next one uses it and does not ask the model again.

@@ -1,11 +1,13 @@
 name: build
 
 on:
+  # A branch is built through its pull request; building its pushes too would do everything twice.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   schedule:
-    # Weekly, for the canary: a new LangGraph4j or ADK release can break us with no change here.
+    # Weekly, for JDK 21 and the canary: a new LangGraph4j or ADK release can break us with no change here.
     - cron: "0 6 * * 1"
 
 permissions:
@@ -35,9 +37,10 @@ jobs:
           name: test-reports-build
           path: "**/build/reports/tests/"
 
-  # Built for 17, which is what users get, but run on the newer LTS too.
+  # Built for 17, which is what users get, but run on the newer LTS too. Not for pull requests,
+  # to save minutes: run the workflow by hand on a branch that could behave differently on 21.
   jdk21:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

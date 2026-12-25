@@ -12,9 +12,11 @@ public final class durable/managed/ManagedContextSettings {
 	public fun <init> ()V
 	public final fun getConversationKey ()Ljava/lang/String;
 	public final fun getFacts ()Ljava/util/List;
+	public final fun getLookUpFacts ()Lkotlin/jvm/functions/Function1;
 	public final fun getMemory ()Ljava/util/List;
 	public final fun setConversationKey (Ljava/lang/String;)V
 	public final fun setFacts (Ljava/util/List;)V
+	public final fun setLookUpFacts (Lkotlin/jvm/functions/Function1;)V
 	public final fun setMemory (Ljava/util/List;)V
 }
 
