@@ -157,11 +157,14 @@ public class ManagedContext(
         var session = open(state.required(customerKey), conversation)
         val mine = copies(session).filter { it.run == run }
         val same = mine.zip(messages).takeWhile { (copy, message) -> copy.message.said() == message.said() }.size
-        if (same == messages.size && mine.size == same + 1) {
-            val reply = mine.last()
-            (reply.message as? AiMessage)?.let { return CompletableFuture.completedFuture(answer(it, reply.record.orEmpty())) }
+        val ahead = mine.drop(same)
+        // The session is further on than the graph, which was run again: the next reply is there. It can
+        // be several steps ahead if the graph has no checkpoints, as when it runs inside a node of another.
+        if (same == messages.size && ahead.none { it.message is UserMessage }) {
+            val reply = ahead.firstOrNull()
+            (reply?.message as? AiMessage)?.let { return CompletableFuture.completedFuture(answer(it, reply.record.orEmpty())) }
         }
-        if (same < mine.size) session = replace(session, conversation, dropped = mine.drop(same).map { it.event.id() }.toSet())
+        if (same < mine.size) session = replace(session, conversation, dropped = ahead.map { it.event.id() }.toSet())
         messages.drop(same).forEach { copy(session, run, it) }
         compactor.compact(session, sessions).blockingAwait()
         // Only now: a summary can take seconds, and the facts are to be as new as they can be.

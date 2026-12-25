@@ -908,6 +908,7 @@ The record's place matters. When a case had been decided without a word in the c
 - **One run at a time for a conversation.** A second one is refused, and tried again when its lease has run out: up to 30 seconds by default. Submit the next message when the run before it is finished.
 - Give the runs **the same subject** as the session service derives, so that erasing a customer finds both.
 - Each call of the model reads the conversation's whole session log, and the user state's. An error of the summary model fails the step, which your `retry` policy tries again.
+- **The agent can also run inside a node of your own graph**, compiled without a saver, with the node's [idempotency key](#side-effects-the-idempotency-key) as its thread id. If the node is run again, the model's earlier replies come from the session. `examples/trip-planner` does this to read what a customer wrote.
 - `managedContext` replaces a `conversationContextPolicy`. `AgentExecutorEx` is not supported.
 
 ### Message ids
