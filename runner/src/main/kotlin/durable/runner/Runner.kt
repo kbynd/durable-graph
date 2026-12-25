@@ -25,6 +25,7 @@ import org.bsc.langgraph4j.canGoTo
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.CompletionException
 import org.bsc.langgraph4j.parallelGroups
+import org.bsc.langgraph4j.untracedEffects
 import org.bsc.langgraph4j.GraphRunnerException
 import durable.trace.langgraph4j.tracedFailure
 import durable.trace.TracedFailure
@@ -38,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** How many steps a worker may take on a run before it must pause or finish, unless [Runner] is told otherwise: LangGraph4j's own limit. */
@@ -225,6 +227,11 @@ public class Runner<S : AgentState>(
         effects.keys.intersect(nodeRetry.keys).let { both ->
             require(both.isEmpty()) { "a destructive node is retried as its own declaration says, so nodeRetry must not name it: $both" }
         }
+        graph.untracedEffects().let { untraced ->
+            require(untraced.isEmpty()) {
+                "effect() needs a traced graph, for its idempotency key: call addTracing() before compile(). Not traced: $untraced"
+            }
+        }
         val beat = lease.toMillis() / 3
         heartbeats.scheduleWithFixedDelay(::heartbeat, beat, beat, TimeUnit.MILLISECONDS)
     }
@@ -389,6 +396,42 @@ public class Runner<S : AgentState>(
     }
 
     public fun status(runId: String): RunInfo? = queue.get(runId)
+
+    /**
+     * Waits until the run is done, on whichever worker runs it, and returns its final state, as
+     * saved. Looks every [pollEvery][RunnerSettings.pollEvery], from any process: this runner
+     * need not be started.
+     *
+     * Throws [RunNotCompleted] if the run failed or was cancelled, and [TimeoutException], saying
+     * where the run stands, if it is not done within [timeout]. A run paused for a person is still
+     * going on: it is waited for like any other, so give a [timeout] that suits what it waits for.
+     */
+    @Throws(TimeoutException::class, InterruptedException::class)
+    public fun await(runId: String, timeout: Duration): S {
+        val began = System.nanoTime()
+        val limit = try {
+            timeout.toNanos()
+        } catch (e: ArithmeticException) {
+            Long.MAX_VALUE
+        }
+        while (true) {
+            val run = queue.get(runId) ?: throw NoSuchElementException("there is no run $runId")
+            when (run.status) {
+                RunStatus.DONE -> {
+                    val state = checkNotNull(saver.finalState(runId)) { "run $runId is done, but its log is gone" }
+                    return graph.stateFactory().apply(state)
+                }
+                RunStatus.FAILED, RunStatus.CANCELLED -> throw RunNotCompleted(runId, run.status, run.error)
+                else -> Unit
+            }
+            val left = limit - (System.nanoTime() - began)
+            if (left <= 0) {
+                val error = run.error?.let { " ($it)" }.orEmpty()
+                throw TimeoutException("run $runId is not done after $timeout: it is ${run.status.name.lowercase()}$error")
+            }
+            TimeUnit.NANOSECONDS.sleep(minOf(left, pollEvery.toNanos()))
+        }
+    }
 
     /** Looks for work every [pollEvery] until [close]. */
     @Synchronized

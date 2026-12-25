@@ -96,6 +96,9 @@ public sealed interface EffectResolution {
     public class Done(public val update: Map<String, Any>) : EffectResolution
 }
 
+/** What [effect] returns. Tracing wraps it, so a compiled node that is still one is not traced. */
+internal interface EffectAction
+
 /**
  * Wraps the body of a node that does something that must not be done twice, so
  * that its work is written to the run's log before and after the call.
@@ -116,7 +119,8 @@ public sealed interface EffectResolution {
  * leaves the outcome unknown.
  *
  * Declare the same [effect] to the [Runner] under [name], the node's id, so that
- * it is listed and checked. The graph must be traced with `addTracing()`, the run
+ * it is listed and checked. The graph must be traced with `addTracing()`, which
+ * the [Runner] checks when it is made, the run
  * needs a thread id, and the node's update must be serialisable: if it cannot
  * be recorded, the work is done and its outcome stays unknown. Not for work
  * that is to be undone by another node: that is a saga, which this is not.
@@ -148,8 +152,9 @@ public fun <S : AgentState> EventLogCheckpointSaver<S>.effect(
     }
     // LangGraph4j asks the action itself whether to interrupt, so that must survive wrapping.
     @Suppress("UNCHECKED_CAST")
-    val interruptible = action as? InterruptibleAction<S> ?: return guarded
-    return object : AsyncNodeActionWithConfig<S> by guarded, InterruptibleAction<S> {
+    val interruptible = action as? InterruptibleAction<S>
+        ?: return object : AsyncNodeActionWithConfig<S> by guarded, EffectAction {}
+    return object : AsyncNodeActionWithConfig<S> by guarded, InterruptibleAction<S>, EffectAction {
         override fun interrupt(nodeId: String, state: S, config: RunnableConfig): Optional<InterruptionMetadata<S>> =
             interruptible.interrupt(nodeId, state, config)
     }

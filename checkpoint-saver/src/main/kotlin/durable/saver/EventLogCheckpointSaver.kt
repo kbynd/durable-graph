@@ -312,6 +312,10 @@ public class EventLogCheckpointSaver<S : AgentState>(
         return read(data)
     }
 
+    /** The state a finished run ended with, or null if it has not finished. Changes nothing, held runs included. */
+    @InternalDurableApi public fun finalState(runId: String): Map<String, Any>? =
+        load(runId).takeIf { it.current.isEmpty() }?.released?.lastOrNull()?.firstOrNull()?.state()
+
     /**
      * Records that a paused run may go on from its latest checkpoint, applying
      * [update] to its state. Appends at [expectedNextSeq], so that it fails if

@@ -1,0 +1,21 @@
+public final class durable/runner/postgres/PostgresRunnerKt {
+	public static final fun postgresRunner (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Lkotlin/jvm/functions/Function1;)Ldurable/runner/Runner;
+	public static synthetic fun postgresRunner$default (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ldurable/runner/Runner;
+}
+
+public final class durable/runner/postgres/PostgresRunnerSettings : durable/runner/RunnerSettings {
+	public fun <init> ()V
+	public final fun getAllowedStateClasses ()Ljava/util/List;
+	public final fun getInterruptAfter ()Ljava/util/Set;
+	public final fun getInterruptBefore ()Ljava/util/Set;
+	public final fun getMigrate ()Z
+	public final fun getQueue ()Ljava/lang/String;
+	public final fun getSnapshotEvery ()I
+	public final fun setAllowedStateClasses (Ljava/util/List;)V
+	public final fun setInterruptAfter (Ljava/util/Set;)V
+	public final fun setInterruptBefore (Ljava/util/Set;)V
+	public final fun setMigrate (Z)V
+	public final fun setQueue (Ljava/lang/String;)V
+	public final fun setSnapshotEvery (I)V
+}
+

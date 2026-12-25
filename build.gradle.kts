@@ -56,7 +56,7 @@ tasks.test {
 // `api/*.api` files; `./gradlew apiDump` rewrites them. A change to those files in a review
 // is the API change: read it as one. @InternalDurableApi declarations are left out.
 apiValidation {
-    ignoredProjects.addAll(listOf("testkit", "model-tests", "refund-desk", "trip-planner", "langgraph4j", "adk", "postgres-saver"))
+    ignoredProjects.addAll(listOf("testkit", "model-tests", "quickstart", "refund-desk", "trip-planner", "langgraph4j", "adk", "postgres-saver"))
     nonPublicMarkers.add("durable.InternalDurableApi")
 }
 
@@ -65,7 +65,7 @@ apiValidation {
 // Published: core (this project) and the modules below. Not published: testkit
 // (it bundles a Postgres binary for one platform), model-tests, spikes, examples.
 val published = setOf(
-    "trace-langgraph4j", "store-postgres", "checkpoint-saver", "runner",
+    "trace-langgraph4j", "store-postgres", "checkpoint-saver", "runner", "runner-postgres",
     "adk-session", "graph-context", "otel", "agent-tools", "managed-context",
 )
 

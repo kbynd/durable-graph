@@ -5,6 +5,8 @@ include("testkit")
 include("store-postgres")
 include("checkpoint-saver")
 include("runner")
+// Sets up a runner on Postgres in one call.
+include("runner-postgres")
 // Protects the dangerous tools of LangGraph4j's stock agent.
 include("agent-tools")
 include("adk-session")
@@ -21,6 +23,9 @@ include("spikes:langgraph4j")
 include("spikes:adk")
 // Compares LangGraph4j's own Postgres savers with ours under the chaos scenarios.
 include("spikes:postgres-saver")
+
+// The program the README starts with.
+include("examples:quickstart")
 
 // A worked example: a shop's refund desk that uses the library's features in one story.
 include("examples:refund-desk")
