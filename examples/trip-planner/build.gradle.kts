@@ -19,6 +19,10 @@ dependencies {
     // Metrics and spans, printed by the OpenTelemetry SDK.
     implementation(project(":otel"))
     implementation("io.opentelemetry:opentelemetry-sdk:1.45.0")
+    // An optional real model, through the adapter planned for Bedrock: TRIPS_MODEL=ollama.
+    implementation("com.google.adk:google-adk-langchain4j:${property("adkVersion")}")
+    implementation("dev.langchain4j:langchain4j-ollama:${property("langchain4jVersion")}")
+    implementation("dev.langchain4j:langchain4j-open-ai:${property("langchain4jVersion")}")
     implementation("com.zaxxer:HikariCP:7.1.0")
     implementation("org.postgresql:postgresql:${property("postgresDriverVersion")}")
     // So that `db` needs no Docker and no Postgres of yours.

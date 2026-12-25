@@ -6,6 +6,7 @@ import com.google.adk.models.BaseLlm
 import com.google.adk.models.BaseLlmConnection
 import com.google.adk.models.LlmRequest
 import com.google.adk.models.LlmResponse
+import com.google.adk.tools.BaseTool
 import com.google.genai.types.Content
 import com.google.genai.types.Part
 import durable.adk.LogSessionService
@@ -22,14 +23,17 @@ const val APP = "trips"
  * reading is the graph's rules, so that the model's mistakes cannot book a trip.
  * The conversation is a session of the customer's, in the same log as the run.
  */
-class Interpreter(private val sessions: LogSessionService, model: BaseLlm) {
+class Interpreter(
+    private val sessions: LogSessionService,
+    model: BaseLlm,
+    /** Lookups the model may make while it reads. None for the scripted model, which cannot call them. */
+    tools: List<BaseTool> = emptyList(),
+) {
     private val agent = LlmAgent.builder()
         .name("interpreter")
         .model(model)
-        .instruction(
-            "You read a customer's message to a travel agent. Answer with one line of name=value pairs separated by '; '. " +
-                "Names: intent (info, pick, question or leave), to, from, departs, nights, travellers, budget, wants, picks, cheaper.",
-        )
+        .instruction(if (tools.isEmpty()) INSTRUCTION else INSTRUCTION + TOOLS_INSTRUCTION)
+        .tools(tools)
         .build()
     private val agents = com.google.adk.runner.Runner.builder()
         .app(App.builder().name(APP).rootAgent(agent).build())
@@ -51,8 +55,47 @@ class Interpreter(private val sessions: LogSessionService, model: BaseLlm) {
     }
 
     companion object {
+        /** What a real model is told. The scripted one ignores it. */
+        const val INSTRUCTION = """You read a customer's message to a travel agent and say what it means.
+Answer with ONE line of name=value pairs separated by "; ". Nothing else: no sentences, no quotes, no lists.
+Names (leave out any the message does not say):
+  intent    info (the customer says what they want), pick (chooses offered plans), question, or leave (gives up)
+  to, from  cities
+  departs   a date as YYYY-MM-DD
+  nights    a number: a week is 7, a weekend 2, a fortnight 14
+  travellers  a number: my partner and I is 2, just me is 1
+  budget    a number of euros
+  wants     interests separated by commas: beach, museums, food, hiking, nightlife
+  picks     the labels of chosen plans, separated by commas, such as P1,P3
+  cheaper   1 if the customer asks for something cheaper
+The message is followed by the plans on offer, as labels (P1=cheapest, ...).
+Examples:
+  Message: A week in Rome from Paris, leaving 2027-06-01, two of us, 2000 euros
+  intent=info; to=Rome; from=Paris; departs=2027-06-01; nights=7; travellers=2; budget=2000
+  Message: we'll take the first and the fastest   Offered: P1=cheapest, P2=balanced, P3=fastest
+  intent=pick; picks=P1,P3
+  Message: that is too expensive, anything cheaper?
+  intent=info; cheaper=1
+  Message: forget it
+  intent=leave"""
+
+        /** Added when the model has lookups. */
+        const val TOOLS_INSTRUCTION = """
+
+You can look up flights, hotels and activities with your tools. Use them only when the customer asks a question
+that a lookup answers (for example whether something exists, or what it costs). Then answer with
+intent=question; reply=<one or two sentences for the customer, from what the tools returned>. reply must come last.
+For every other message do not use the tools and answer as above. Never say a trip is booked or held."""
+
         /** `a=1; b=x,y` as a map. A model that wanders off the format gives an empty reading, not an error. */
-        fun parse(line: String): Map<String, String> = line.split(';')
+        fun parse(line: String): Map<String, String> {
+            // A reply is free text, and may hold ';' and '='. It is last and takes the rest.
+            val at = Regex("(^|[;\\n])\\s*reply\\s*=").find(line) ?: return parseFields(line)
+            val reply = line.substring(at.range.last + 1).trim()
+            return parseFields(line.substring(0, at.range.first)) + if (reply.isEmpty()) emptyMap() else mapOf("reply" to reply)
+        }
+
+        private fun parseFields(line: String): Map<String, String> = line.split(';', '\n')
             .mapNotNull { part -> part.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() } }
             .filter { it.first.isNotEmpty() && it.second.isNotEmpty() }
             .toMap()

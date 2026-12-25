@@ -234,9 +234,8 @@ fun tripGraph(
             "unclear" -> if (plans.isEmpty()) "I did not catch that. Where would you like to go?"
             else "I did not catch that. Say 'book ${plans.first().id}', or tell me what to change."
             "declined" -> "A travel agent could not approve that booking. You can choose another plan or change the trip."
-            else -> if (plans.isEmpty()) "I need the trip's details first."
-            else plans.joinToString("\n") { "${it.describe()}, valid until ${java.time.Instant.ofEpochMilli(it.validUntil)}" } +
-                "\nSay 'book P1' to take one."
+            "question" -> state.value<Map<String, String>>("reading").orElse(emptyMap())["reply"] ?: summary(plans)
+            else -> summary(plans)
         }
         providers.send(state.customer(), config.key(), text)
         mapOf("topic" to "")
@@ -333,3 +332,8 @@ fun tripGraph(
     g.addTracing()
     return g.compile(CompileConfig.builder().checkpointSaver(saver).interruptBefore(LISTEN, APPROVAL).build())
 }
+
+/** What the agent says to a question nobody looked up an answer to: where the offer stands. */
+private fun summary(plans: List<Plan>) = if (plans.isEmpty()) "I need the trip's details first."
+else plans.joinToString("\n") { "${it.describe()}, valid until ${java.time.Instant.ofEpochMilli(it.validUntil)}" } +
+    "\nSay 'book P1' to take one."
