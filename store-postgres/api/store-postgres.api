@@ -32,6 +32,7 @@ public final class durable/postgres/PostgresHistoryStore : durable/ArchivableSto
 public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
 	public static final field HELD Ljava/lang/String;
 	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun <init> (Ljavax/sql/DataSource;Ljava/lang/String;)V
 	public fun backlog ()Ldurable/Backlog;
 	public fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
 	public fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;

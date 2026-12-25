@@ -377,4 +377,55 @@ class EffectNodeTest {
         assertEquals(mapOf("B" to effect), events.listed.single())
         assertEquals("retry=never, if the outcome is unknown: pause", effect.toString())
     }
+
+    private fun throwing(effect: Effect?, thrown: () -> Exception): (EventLogCheckpointSaver<AgentState>) -> CompiledGraph<AgentState> = { saver ->
+        val body = AsyncNodeActionWithConfig<AgentState> { _, _ -> tries.incrementAndGet(); CompletableFuture.failedFuture(thrown()) }
+        val g = StateGraph<AgentState>(channels, serializer())
+        g.addNode("B", if (effect == null) body else saver.effect("B", effect, body))
+        g.addEdge(START, "B").addEdge("B", END)
+        g.addTracing()
+        g.compile(CompileConfig.builder().checkpointSaver(saver).build())
+    }
+
+    private val taken = { SQLException("duplicate key: invoice 7", "23505") }
+
+    @Test
+    fun `a destructive node's own database error is not a fault of the log, so its declaration decides`() {
+        val never = Effect(EffectRetry.Never, UnknownOutcome.RETRY_WITH_KEY)
+        listOf(taken, { SQLException("connection lost", "08006") }, { EffectNotPerformed("refused", taken()) }, { ConcurrencyException("its own log") })
+            .forEachIndexed { i, thrown ->
+                tries.set(0)
+                val w = runner(never, retry = backoff(5), graph = throwing(never, thrown))
+                w.runner.submit("r$i")
+                w.runner.poll()
+                await("run $i to fail") { w.runner.status("r$i")!!.status == RunStatus.FAILED }
+                clock.advance(Duration.ofDays(1))
+                assertEquals(0, w.runner.poll())
+                assertEquals(1, tries.get(), "error $i: called once")
+            }
+        assertContains(queue.get("r0")!!.error!!, "invoice 7")
+        assertEquals(emptyList(), events.abandoned.toList())
+    }
+
+    @Test
+    fun `a plain node's lasting SQL error goes to the retry policy and keeps its message`() {
+        val w = worker(dropping, queue, events, retry = backoff(2), clock = clock, graph = throwing(null, taken)).also { workers.add(it) }
+        w.runner.submit("r")
+        w.step()
+        assertEquals(RunStatus.RUNNABLE, w.status())
+        clock.advance(Duration.ofSeconds(10))
+        w.step()
+        assertEquals(RunStatus.FAILED, w.status())
+        assertContains(w.runner.status("r")!!.error!!, "invoice 7")
+        assertEquals(2, tries.get())
+    }
+
+    @Test
+    fun `a plain node that cannot reach its database leaves the run to be claimed again`() {
+        val w = worker(dropping, queue, events, clock = clock, graph = throwing(null) { SQLException("connection lost", "08006") }).also { workers.add(it) }
+        w.runner.submit("r")
+        w.runner.poll()
+        await("the run to be left") { events.abandoned.isNotEmpty() }
+        assertEquals(RunStatus.RUNNING, w.status())
+    }
 }

@@ -1,0 +1,30 @@
+public final class durable/managed/ManagedContext {
+	public fun <init> (Ldurable/adk/LogSessionService;Lcom/google/adk/summarizer/EventCompactor;Ljava/lang/String;Ljava/lang/String;Ldurable/managed/ManagedContextSettings;)V
+	public synthetic fun <init> (Ldurable/adk/LogSessionService;Lcom/google/adk/summarizer/EventCompactor;Ljava/lang/String;Ljava/lang/String;Ldurable/managed/ManagedContextSettings;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class durable/managed/ManagedContextKt {
+	public static final field MANAGED_CONTEXT_KEY Ljava/lang/String;
+	public static final fun managedContext (Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;Ldurable/managed/ManagedContext;)Lorg/bsc/langgraph4j/agentexecutor/AgentExecutor$Builder;
+}
+
+public final class durable/managed/ManagedContextSettings {
+	public fun <init> ()V
+	public final fun getConversationKey ()Ljava/lang/String;
+	public final fun getFacts ()Ljava/util/List;
+	public final fun getLookUpFacts ()Lkotlin/jvm/functions/Function1;
+	public final fun getMemory ()Ljava/util/List;
+	public final fun setConversationKey (Ljava/lang/String;)V
+	public final fun setFacts (Ljava/util/List;)V
+	public final fun setLookUpFacts (Lkotlin/jvm/functions/Function1;)V
+	public final fun setMemory (Ljava/util/List;)V
+}
+
+public final class durable/managed/MessagesKt {
+	public static final fun customerMessage (Ljava/lang/String;Ljava/lang/String;)Ldev/langchain4j/data/message/UserMessage;
+	public static final fun customerMessage (Ljava/lang/String;Ljava/lang/String;Ljava/time/Instant;I)Ldev/langchain4j/data/message/UserMessage;
+	public static synthetic fun customerMessage$default (Ljava/lang/String;Ljava/lang/String;Ljava/time/Instant;IILjava/lang/Object;)Ldev/langchain4j/data/message/UserMessage;
+	public static final fun messageId (Ldev/langchain4j/data/message/ChatMessage;)Ljava/lang/String;
+	public static final fun messageIdSerializer ()Lorg/bsc/langgraph4j/serializer/StateSerializer;
+}
+

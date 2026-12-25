@@ -2,7 +2,11 @@ package refunds
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import durable.RunStatus
 import durable.Subject
+import durable.managed.customerMessage
+import durable.managed.messageIdSerializer
+import durable.tools.toolDone
 import durable.Retention
 import durable.LogErasedException
 import durable.ErasureListener
@@ -33,6 +37,7 @@ import durable.saver.Timer
 import durable.trace.TraceSteps
 import durable.trace.langgraph4j.trace
 import org.bsc.langgraph4j.RunnableConfig
+import org.bsc.langgraph4j.agentexecutor.AgentExecutor
 import org.bsc.langgraph4j.state.AgentState
 import java.time.Duration
 import java.time.Instant
@@ -40,7 +45,7 @@ import java.util.UUID
 
 /**
  * Everything put together: this is the one place that knows how the library is
- * set up. A process makes one, and either works as a runner ([runner]`.start()`)
+ * set up. A process makes one, and either works as a runner ([start])
  * or only submits, answers and looks.
  */
 class Desk(
@@ -56,6 +61,7 @@ class Desk(
     filesIfNew: Path = Path.of(System.getenv("REFUNDS_FILES") ?: "build/refunds-files").toAbsolutePath(),
     /** Checkpoints are stored as changes with a whole one this often; 0 stores every one whole. */
     snapshotEvery: Int = System.getenv("SNAPSHOT_EVERY")?.toInt() ?: 10,
+    chatModels: ChatModels = ChatModels.fromEnvironment(),
 ) : AutoCloseable {
     private val pool = HikariDataSource(
         HikariConfig().apply {
@@ -109,6 +115,94 @@ class Desk(
             s.telemetry = telemetry
         },
     )
+
+    /** What the shop knows now, for the chat's record. Looked up before each answer, so that it is never what was once said. */
+    private fun facts(customer: String): Map<String, Any> {
+        val cases = shop.orders(customer).mapNotNull { order -> progress(order.id)?.let { "${order.id} $it" } }
+        return mapOf(
+            CASES to cases.joinToString().ifEmpty { "none" },
+            VOUCHERS to shop.vouchers(customer).joinToString { "10 euros for $it" }.ifEmpty { "none" },
+        )
+    }
+
+    private val chatSaver = EventLogCheckpointSaver(store, messageIdSerializer())
+
+    /** Answers customers' messages. It has a queue of its own: a runner takes any new run it finds in its queue. */
+    val chats = Runner(
+        chatAgent(chatSaver, sessions, CaseTools(shop, ::openAgain), VoucherTools(shop), chatModels, ::facts),
+        chatSaver, store, PostgresRunQueue(pool, name = "chats"),
+        RunnerSettings<AgentExecutor.State>().also { s ->
+            s.lease = lease
+            s.pollEvery = Duration.ofMillis(200)
+            s.listener = listener
+            s.conversations = registry
+        },
+    )
+
+    /** For the chat. False if the case belonged to a customer who was forgotten since, and so cannot be opened again. */
+    private fun openAgain(orderId: String): Boolean = try {
+        open(orderId)
+        true
+    } catch (e: LogErasedException) {
+        false
+    }
+
+    /** Works on cases and chats. A larger shop would run them in separate processes. */
+    fun start() {
+        runner.start()
+        chats.start()
+    }
+
+    /**
+     * Takes a customer's message, and returns the id of the run that answers it: see [reply]. The
+     * same [messageId] again, as when a webhook is delivered twice, is the same run, and is not answered twice.
+     * Wait for the answer before the next message of a conversation.
+     */
+    fun say(customer: String, text: String, messageId: String = UUID.randomUUID().toString()): String {
+        require(shop.orders(customer).isNotEmpty()) { "there is no customer $customer" }
+        val run = "$MESSAGE_PREFIX$customer-$messageId"
+        val input = mapOf(
+            "messages" to customerMessage(text, messageId),
+            CUSTOMER to customer,
+            CONVERSATION to conversation(customer),
+        )
+        chats.submit(run, input, Subject.known(customer))
+        return run
+    }
+
+    /**
+     * The conversation [customer] is in, or a new one: the first, or the next after the last was
+     * archived, since an archive cannot be added to. The registry knows of every ADK session.
+     */
+    private fun conversation(customer: String): String = registry.of(Subject.known(customer))
+        .filter { it.logId.startsWith("adk/session/") && it.archivedAt == null }
+        .map { it.logId.substringAfterLast('/') }
+        .lastOrNull { it.startsWith("chat-") && '#' !in it }
+        ?: "chat-${UUID.randomUUID()}"
+
+    /** What the customer is answered in the run [say] returned, once it is done. */
+    fun reply(run: String): String? {
+        if (chats.status(run)?.status != RunStatus.DONE) return null
+        return chatState(run)?.finalResponse()?.orElse(null)
+    }
+
+    internal fun chatState(run: String): AgentExecutor.State? =
+        chatSaver.tag(RunnableConfig.builder().threadId(run).build(), null).map { AgentExecutor.State(it.checkpoints().first().state) }.orElse(null)
+
+    /** Whether a voucher was given, when a worker died before it could say. The chat then goes on. */
+    fun resolveVoucher(customer: String, given: Boolean): Boolean {
+        val (run, open) = registry.of(Subject.known(customer)).map { it.logId }.filter { it.startsWith(MESSAGE_PREFIX) }
+            .firstNotNullOfOrNull { run -> chats.unresolvedEffects(run).singleOrNull()?.let { run to it } } ?: return false
+        return chats.resolveEffect(run, open.key, if (given) toolDone("the voucher of 10 euros was given") else EffectResolution.NotDone)
+    }
+
+    /** How far a case is, in words for the customer. Null if there is none. */
+    private fun progress(orderId: String): String? = when (runner.status(caseOf(orderId))?.status) {
+        null -> null
+        RunStatus.DONE -> state(orderId)?.text("outcome") ?: "closed"
+        RunStatus.WAITING, RunStatus.SLEEPING -> "waiting for a person to decide"
+        else -> "being looked at"
+    }
 
     /**
      * Opens a refund case for an order, with a scanned [receipt] if there is one. Opening it
@@ -220,11 +314,15 @@ class Desk(
     }
 
     override fun close() {
+        chats.close(Duration.ofSeconds(10))
         runner.close(Duration.ofSeconds(10))
         pool.close()
     }
 
     companion object {
+        /** Before the customer and the message's id, in the id of a run that answers a message. */
+        const val MESSAGE_PREFIX = "message-"
+
         fun caseOf(orderId: String) = "refund-$orderId"
     }
 }

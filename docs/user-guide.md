@@ -327,7 +327,7 @@ A `Runner` claims the runs that need a worker, resumes each from its checkpoint,
 
 ```kotlin
 val store = PostgresHistoryStore(dataSource).apply { migrate() }
-val queue = PostgresRunQueue(dataSource)
+val queue = PostgresRunQueue(dataSource)              // one queue for each graph: PostgresRunQueue(dataSource, "chats")
 val saver = EventLogCheckpointSaver(store, serializer)
 val app = graph.compile(CompileConfig.builder().checkpointSaver(saver).build())
 
@@ -339,6 +339,7 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 ```
 
 - **One saver per runner**, and the graph compiled with it. Runners on a queue may run [different versions of a graph](#changing-a-graph).
+- **One queue for each graph.** A runner claims any new run in its queue, so two graphs in one database need queues of different names. Run ids, conversations and erasure are shared: one `Cleanup` and one `Archiver`, with either queue, look after all of them. Before you use a second queue, upgrade every process: an older version claims from all of them.
 - **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
 - **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
 
@@ -384,7 +385,9 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 | What happened | What the runner does |
 | --- | --- |
 | A node threw | [Retries](#retries) if the policy says so. Otherwise marks the run `FAILED`, with the cause in `status(runId)?.error`; `wake(runId)` retries from the last checkpoint. The cause is stored with its **message**, which often holds what the user typed: set `failureText` to store something else (see below) |
-| An `SQLException` or `ConcurrencyException`, from a node too | Leaves the run to be claimed again when the lease expires |
+| A `ConcurrencyException`, or an `SQLException` for a database in trouble (no connection, deadlock, no SQLSTATE), from a node too | Leaves the run to be claimed again when the lease expires |
+| An `SQLException` that would be the same next time: SQLSTATE class `0A`, `21`, `22`, `23`, `42` or `44`, such as a broken constraint | The same as any other error a node threw: the first row |
+| Anything a [destructive node](#destructive-nodes) threw, a database error included | What its `Effect` says |
 | `maxAttempts` claims without finishing | Marks the run `FAILED` |
 
 The text of a failure is kept in the queue (`error`) and in the log (`RUN_FAILED`), and it goes to spans. To keep messages out of all three:
@@ -438,7 +441,7 @@ val runner = Runner(app, saver, store, queue, settings)
 - **Nothing is marked by default.** The library cannot tell which nodes do something that must not be repeated. Declare those as [destructive nodes](#destructive-nodes), which are never retried by the global policy.
 - The attempt count is the run's, kept in the log as before; each policy applies its own limit to it.
 
-An `SQLException` or `ConcurrencyException` is not put to the policy: it follows the table above.
+A lost run or a database in trouble is not put to the policy: it follows the table [above](#failures).
 
 ### Destructive nodes
 
@@ -503,6 +506,37 @@ It returns false if the run is not waiting, the key is not open, or someone else
 - The log cannot know whether a call that was cut short worked. **The key and the system's own deduplication remain the real protection**; this makes sure the run never repeats the work without a choice you made.
 - Sagas (undoing earlier work by compensating nodes) are not included.
 - **Upgrade every runner before deploying a graph that uses this.** It adds an event kind that older versions of the library refuse to read.
+
+### Dangerous tools of a stock agent
+
+LangGraph4j's ready-made agent (`AgentExecutor`) calls its tools between two nodes, where `effect` does not reach. If a worker is lost after its tool paid, the next worker calls the tool again. And if a tool throws, the agent hands the model the error as text, and the model may ask for the payment again. The `agent-tools` module protects such tools, without tracing or a change to the graph:
+
+```kotlin
+class Payments {
+    @Tool("refunds an order")
+    fun refund(@P("order") order: String, parameters: InvocationParameters): String {
+        val answer = bank.refund(order, parameters.toolIdempotencyKey())   // send the key
+        return if (answer.declined) "the bank declined it" else "refunded"  // what the model should hear
+    }
+}
+
+val agent = AgentExecutor.builder()
+    .chatModel(model)
+    .toolsFromObject(Searches())                                            // harmless: may run again
+    .effectTools(saver, Payments(), mapOf("refund" to Effect(EffectRetry.Never, UnknownOutcome.PAUSE)))
+    .build()
+    .compile(CompileConfig.builder().checkpointSaver(saver).build())
+```
+
+The two choices of an `Effect` mean what they mean for a [destructive node](#destructive-nodes), and so do `unresolvedEffects` and `resolveEffect`. To say that the work happened, give what the tool would have returned: `runner.resolveEffect(runId, key, toolDone("refunded"))`.
+
+- **Every `@Tool` of the object must be named, and nothing else.** Building the agent fails otherwise. Put harmless tools in another object.
+- **Return what the model should hear; throw what a person should see.** A protected tool that throws is not reported to the model: it fails the run or is retried, as its `Effect` says. Throw `EffectNotPerformed` when nothing happened. Arguments the tool cannot take count as nothing having happened, and fail the run.
+- **For a tool with an executor of its own**, such as an MCP server's, use `effectTool(saver, specification, executor, effect)`. It must throw or set `isError` when it fails: an error returned as ordinary text is taken for success. LangGraph4j's `tool(mcpClient)` returns only the text.
+- **The model can ask for the same work twice**, in one message or two, and each is a call of its own with its own key. A rule such as "one refund per order" belongs in the tool.
+- Tools of one message are called in turn. If a later one fails, those that finished are not called again, and tools that are not protected are.
+- Saved states hold LangChain4j messages. With LangGraph4j's `STD` serializer the saver needs `allowedStateClasses = listOf("dev.langchain4j.**")`; the agent's default, JSON, needs nothing.
+- Leave these tools out of `RunnerSettings.effects`, which lists nodes. `AgentExecutorEx` is not supported.
 
 ### Changing a graph
 
@@ -813,6 +847,82 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 - `deleteSession` is not supported: [erase](#deleting-user-data) conversations instead.
 - Every load reads the whole session log.
 - Tested with a scripted model, `gpt-4o-mini` and a small local model: see the [model tests](../model-tests/README.md).
+
+## Managed context for a stock agent
+
+LangGraph4j's ready-made agent sends the model every message, or the last few. The first grows without limit and repeats values that have changed since; the second forgets. The `managed-context` module gives it a compact context instead, with ADK writing the summaries:
+
+```kotlin
+val settings = ManagedContextSettings()
+settings.facts = listOf("orderId", "refundAmount")   // what the model must know exactly: state keys, or
+settings.lookUpFacts = { state ->                    // values looked up before each call of the model
+    mapOf("refundAmount" to shop.refundAmount(state.value<String>("orderId").get()))
+}
+settings.memory = listOf("language")                 // user state keys to tell it
+settings.conversationKey = "conversationId"          // state key: one conversation, many runs
+
+val compactor = TailRetentionEventCompactor(LlmEventSummarizer(summaryModel), 10, 2_000)  // ADK's: keep 10 messages, start at 2,000 tokens
+val context = ManagedContext(LogSessionService(store, conversations), compactor, "shop", "customerId", settings)
+
+val agent = AgentExecutor.builder().stateSerializer(messageIdSerializer()).chatModel(model).managedContext(context).build()
+    .compile(CompileConfig.builder().checkpointSaver(saver).build())
+
+// One run for each thing the customer says: only the new message, and the facts that are not looked up
+runner.submit("chat-42-$messageId", mapOf(
+    "messages" to customerMessage("Where is my refund?", messageId),
+    "customerId" to "user-1", "conversationId" to "chat-42",
+    "orderId" to "A-1",
+), Subject.known("user-1"))
+```
+
+Before each call the model is given the summary, the messages it does not cover, and then, just before the message to answer, a **record**:
+
+```
+Earlier in this conversation (summary):
+...
+(the latest messages, as they were said)
+Current record, read just now. It is newer than everything above: where they differ, the record is right.
+- orderId: A-1
+- refundAmount: 850
+Known about this customer:
+- language: de
+(the message to answer)
+```
+
+The record's place matters. When a case had been decided without a word in the chat, `gpt-4o-mini` gave the outdated answer 40 times of 40 with the record at the top, and the right one 40 times of 40 with it here.
+
+| | Owned by | Also found in |
+| --- | --- | --- |
+| This run's messages, and the facts | The graph's state, or your own system for facts that are looked up | The ADK session (messages as they were, facts as session state) |
+| Earlier runs' messages, and the summary | The ADK session | |
+| What is remembered about the customer | The ADK [user state](#long-term-user-context) | |
+| The summary and record the model was last given | | The graph's state, as `managedContext` |
+
+- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact with no value is not told.
+- **Look up what can change outside the run** with `lookUpFacts`. It is asked right before each call of the model, so the record is right after a tool changed something, and when a run goes on that waited for a person. A fact kept in the state is only as new as the state: give each run the current value, and have a tool that changes it update the state.
+- A lookup counts more than the state. A fact it leaves out is taken from the state, so do not keep a copy there. It may only return names listed in `facts`.
+- **Write a lookup that only reads**, takes the customer from the state and never from a message, and has a timeout. If it throws, the model is not called, and your `retry` policy tries the step again.
+- **A changed value needs nothing more**: the record says the new one and that it counts. A customer who corrects themselves just sends another message.
+- **A message taken back is another matter.** If one that was already copied is changed or removed in the graph's state, the conversation goes on in a new session with the messages that still stand, because a summary may repeat what was removed. It costs one new summary. The old session is not sent to a model again but stays in the log: this is not [erasing](#deleting-user-data).
+- **An answer is recorded as soon as it is there.** If a worker is lost before its next checkpoint, the next one uses it and does not ask the model again.
+- **One run at a time for a conversation.** A second one is refused, and tried again when its lease has run out: up to 30 seconds by default. Submit the next message when the run before it is finished.
+- Give the runs **the same subject** as the session service derives, so that erasing a customer finds both.
+- Each call of the model reads the conversation's whole session log, and the user state's. An error of the summary model fails the step, which your `retry` policy tries again.
+- `managedContext` replaces a `conversationContextPolicy`. `AgentExecutorEx` is not supported.
+
+### Message ids
+
+LangGraph4j drops a message equal to one it already has. A customer's second "yes" is then lost, and so is a second identical answer. `customerMessage` gives a message an id, so that a repeat is kept and a redelivery is still dropped:
+
+```kotlin
+customerMessage("yes", id = webhook.messageId)
+customerMessage("yes", conversation = "chat-42", sentAt = webhook.sentAt)    // for a channel without ids
+```
+
+- `sentAt` must be the time **the channel** put on the message. The time you received it is another one at each delivery.
+- Replies are given ids too, from the message they answer, and tool calls if the model repeats or omits theirs.
+- **Use `messageIdSerializer()`** (the agent's JSON format, and it reads what that wrote) or `Serializers.STD`. The agent's default loses a customer message's id at the first checkpoint, and a message delivered again is then taken for a new one.
+- With a run per message, make the run id from the message id, as above: `submit` then refuses the second delivery.
 
 ## Long-term user context
 

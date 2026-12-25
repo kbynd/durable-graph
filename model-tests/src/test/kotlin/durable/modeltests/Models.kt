@@ -5,6 +5,8 @@ import com.google.adk.models.BaseLlmConnection
 import com.google.adk.models.LlmRequest
 import com.google.adk.models.LlmResponse
 import com.google.adk.models.langchain4j.LangChain4j
+import dev.langchain4j.model.chat.ChatModel
+import dev.langchain4j.model.chat.StreamingChatModel
 import dev.langchain4j.model.ollama.OllamaChatModel
 import dev.langchain4j.model.ollama.OllamaStreamingChatModel
 import dev.langchain4j.model.openai.OpenAiChatModel
@@ -36,7 +38,15 @@ object Models {
     private val timeout = Duration.ofMinutes(5)
 
     fun create(): CountingLlm {
-        val (chat, streaming) = when (provider) {
+        val (chat, streaming) = models()
+        return CountingLlm(LangChain4j.builder().chatModel(chat).streamingChatModel(streaming).modelName(name).build())
+    }
+
+    /** The same model as LangChain4j gives it, for LangGraph4j's agent. */
+    fun chat(): ChatModel = models().first
+
+    private fun models(): Pair<ChatModel, StreamingChatModel> =
+        when (provider) {
             "openai" -> {
                 val key = openAiKey()
                 OpenAiChatModel.builder().apiKey(key).modelName(name).temperature(0.0).timeout(timeout).build() to
@@ -51,8 +61,6 @@ object Models {
             }
             else -> error("DURABLE_MODEL must be openai or ollama, not '$provider'")
         }
-        return CountingLlm(LangChain4j.builder().chatModel(chat).streamingChatModel(streaming).modelName(name).build())
-    }
 
     /** Never log or put in a message what this returns, or the lines of the file it reads. */
     private fun openAiKey(): String {

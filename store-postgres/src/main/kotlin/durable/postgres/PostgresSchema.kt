@@ -3,6 +3,9 @@ package durable.postgres
 import java.sql.Connection
 import javax.sql.DataSource
 
+/** The queue of runs submitted without naming one, and before queues had names. */
+internal const val DEFAULT_QUEUE = "default"
+
 /**
  * Brings a database up to the current schema. Safe to call at every start, and
  * from several processes at once. Migrations are only ever added: never change
@@ -72,6 +75,12 @@ internal object PostgresSchema {
             "ALTER TABLE durable_conversations ADD COLUMN archived_at BIGINT",
             "ALTER TABLE durable_conversations ADD COLUMN archive_held_until BIGINT NOT NULL DEFAULT 0",
             "CREATE INDEX durable_conversations_to_archive ON durable_conversations (subject_kind, last_active_at) WHERE archived_at IS NULL AND NOT shared",
+        ),
+        // 7: several queues in one database, each for the runs of one graph.
+        listOf(
+            "ALTER TABLE durable_runs ADD COLUMN queue TEXT NOT NULL DEFAULT '$DEFAULT_QUEUE'",
+            "DROP INDEX durable_runs_due",
+            "CREATE INDEX durable_runs_due ON durable_runs (queue, due_at) WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING')",
         ),
     )
 
