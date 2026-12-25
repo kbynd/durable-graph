@@ -46,6 +46,12 @@ public const val DEFAULT_STEP_LIMIT: Int = 25
 /** How often [Runner.signal] tries again when another writer got to the log first. */
 private const val SIGNAL_ATTEMPTS = 20
 
+/**
+ * Classes of SQLSTATE for a statement that is wrong or refused, not a database in trouble: not
+ * supported, wrong number of values, bad data, broken constraint, syntax or access, check option.
+ */
+private val LASTING_SQL_ERRORS = setOf("0A", "21", "22", "23", "42", "44")
+
 /** Told what a [Runner] does. Called on its threads; exceptions are ignored. */
 public interface RunnerListener {
     /** A run was left [status]. [cause] is why it failed: what the node threw, if a node did. */
@@ -129,8 +135,9 @@ public enum class SignalResult {
  * says for that node, which replaces [retry] there. Otherwise it leaves the run
  * failed until [wake] retries it. Retries are counted in the log
  * and the delay is kept by the queue, so neither is lost with a runner. A
- * database or concurrency error leaves the run to be claimed again, up to
- * [maxAttempts] claims.
+ * concurrency error, or a database that cannot be reached, leaves the run to be
+ * claimed again, up to [maxAttempts] claims. An SQL error that would be the same
+ * the next time, such as a broken constraint, is a failure like any other.
  *
  * **Destructive nodes.** A node wrapped with [effect] writes its work to the log
  * before and after it, and is retried only as its [Effect] says, never by [retry]. If it
@@ -622,8 +629,18 @@ public class Runner<S : AgentState>(
         (checkpoint.nextNodeId() in graph.compileConfig.interruptsBefore() ||
             checkpoint.nodeId() in graph.compileConfig.interruptsAfter())
 
-    private fun Throwable.isTransient() =
-        generateSequence(this) { it.cause }.take(20).any { it is ConcurrencyException || it is SQLException }
+    /**
+     * Whether the run was lost, or a database could not be reached, so that the lease is left to
+     * run out. Not what a destructive node threw, whatever it is: its [Effect] decides. Nor an SQL
+     * error that would be the same the next time, such as a broken constraint: that is a failure.
+     */
+    private fun Throwable.isTransient(): Boolean {
+        val chain = generateSequence(this) { it.cause }.take(20).toList()
+        if (chain.any { it is EffectFailure }) return false
+        if (chain.any { it is ConcurrencyException }) return true
+        val sql = chain.filterIsInstance<SQLException>()
+        return sql.isNotEmpty() && sql.none { it.sqlState?.take(2) in LASTING_SQL_ERRORS }
+    }
 
     private fun rootCause(e: Throwable) = generateSequence(e) { it.cause }.take(20).last()
 

@@ -384,7 +384,9 @@ If a worker dies or stalls for longer than its lease, another claims the run and
 | What happened | What the runner does |
 | --- | --- |
 | A node threw | [Retries](#retries) if the policy says so. Otherwise marks the run `FAILED`, with the cause in `status(runId)?.error`; `wake(runId)` retries from the last checkpoint. The cause is stored with its **message**, which often holds what the user typed: set `failureText` to store something else (see below) |
-| An `SQLException` or `ConcurrencyException`, from a node too | Leaves the run to be claimed again when the lease expires |
+| A `ConcurrencyException`, or an `SQLException` for a database in trouble (no connection, deadlock, no SQLSTATE), from a node too | Leaves the run to be claimed again when the lease expires |
+| An `SQLException` that would be the same next time: SQLSTATE class `0A`, `21`, `22`, `23`, `42` or `44`, such as a broken constraint | The same as any other error a node threw: the first row |
+| Anything a [destructive node](#destructive-nodes) threw, a database error included | What its `Effect` says |
 | `maxAttempts` claims without finishing | Marks the run `FAILED` |
 
 The text of a failure is kept in the queue (`error`) and in the log (`RUN_FAILED`), and it goes to spans. To keep messages out of all three:
@@ -438,7 +440,7 @@ val runner = Runner(app, saver, store, queue, settings)
 - **Nothing is marked by default.** The library cannot tell which nodes do something that must not be repeated. Declare those as [destructive nodes](#destructive-nodes), which are never retried by the global policy.
 - The attempt count is the run's, kept in the log as before; each policy applies its own limit to it.
 
-An `SQLException` or `ConcurrencyException` is not put to the policy: it follows the table above.
+A lost run or a database in trouble is not put to the policy: it follows the table [above](#failures).
 
 ### Destructive nodes
 
