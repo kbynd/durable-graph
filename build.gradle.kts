@@ -77,6 +77,12 @@ fun Project.configurePublishing() {
     pluginManager.withPlugin("org.jetbrains.kotlin.jvm") {
         extensions.configure<org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension> {
             explicitApi()
+            // Not the compiler's own version: a module built for 2.5 can only be used from Kotlin 2.4 on.
+            coreLibrariesVersion = "2.2.21"
+            compilerOptions {
+                languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+                apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+            }
         }
     }
 
