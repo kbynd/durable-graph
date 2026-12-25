@@ -26,6 +26,12 @@ class ScriptedModelTest {
     }
 
     @Test
+    fun `just a city answers what was asked`() {
+        assertEquals("intent=info; from=Amsterdam", model.reading("Amsterdam", "", "To plan this I still need where you start from, how many nights."))
+        assertEquals("intent=info; to=Amsterdam", model.reading("Amsterdam", "", "To plan this I still need where you want to go, where you start from."))
+    }
+
+    @Test
     fun `a line that is not in the format is an empty reading`() {
         assertEquals(emptyMap(), Interpreter.parse("I am sorry, I cannot help with that"))
         assertEquals(mapOf("intent" to "pick", "picks" to "P1"), Interpreter.parse("intent=pick; picks=P1"))

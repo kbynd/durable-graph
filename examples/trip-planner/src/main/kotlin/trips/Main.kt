@@ -28,7 +28,7 @@ fun main() {
     val directory = File(System.getenv("TRIPS_DATA") ?: "build/trips-db").absoluteFile
     EmbeddedPostgres.builder().setDataDirectory(directory).setCleanDataDirectory(false).start().use { postgres ->
         val providers = Providers()
-        val (model, modelName) = modelFromEnvironment(providers)
+        val (models, modelName) = modelFromEnvironment(providers)
         System.getenv("TIMEOUT_AFTER_CHARGE")?.let { providers.knobs.timeoutAfterCharge += it.split(',') }
         System.getenv("SOLD_OUT")?.let { providers.knobs.soldOut += it.split(',') }
         val listener = object : RunnerListener {
@@ -43,7 +43,7 @@ fun main() {
             giveUpAfter = Duration.ofSeconds(System.getenv("GIVE_UP_SECONDS")?.toLong() ?: 259_200),
             approvalAbove = System.getenv("APPROVAL_ABOVE")?.toInt() ?: 5_000,
             listener = listener,
-            model = model,
+            models = models,
             searchTools = modelName.startsWith("scripted").not() && System.getenv("TRIPS_TOOLS") != "0",
         ).use { planner ->
             planner.runner.start()

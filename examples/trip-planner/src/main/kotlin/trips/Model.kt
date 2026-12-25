@@ -23,6 +23,12 @@ data class Brief(
         if (travellers == null) add("how many travellers")
         if (budget == null) add("your budget in euros")
     }
+
+    /** What is known, for the model that reads the next message. */
+    fun describe(): String = listOfNotNull(
+        to?.let { "to $it" }, from?.let { "from $it" }, departs?.let { "departs $it" }, nights?.let { "$it nights" },
+        travellers?.let { "$it travellers" }, budget?.let { "budget €$it" }, wants.takeIf { it.isNotEmpty() }?.let { "wants ${it.joinToString()}" },
+    ).joinToString().ifEmpty { "nothing yet" }
 }
 
 /** One thing that can be bought: a flight, a night's stay type, an activity. */
@@ -40,6 +46,16 @@ data class Plan(
 ) : Serializable {
     fun describe(): String = "$id ($label): ${flight.name}, ${hotel.name}" +
         (if (activities.isEmpty()) "" else ", ${activities.joinToString { it.name }}") + " — €$price"
+
+    /** The plan with every part named and priced, so that nobody has to work it out, a model least of all. */
+    fun breakdown(brief: Brief): String {
+        val travellers = brief.travellers ?: return describe()
+        val flights = flight.price * travellers
+        val extras = activities.sumOf { it.price }
+        return "$id ($label): price €$price in all, €${price / travellers} for each traveller; flight: ${flight.name}, €$flights in all; " +
+            "hotel: ${hotel.name}, €${price - flights - extras} for the stay; " +
+            "activities: ${activities.joinToString { it.name }.ifEmpty { "none" }}, €$extras in all"
+    }
 }
 
 /** The classes that the graph keeps in state, which the checkpoint saver must be told it may read back. */

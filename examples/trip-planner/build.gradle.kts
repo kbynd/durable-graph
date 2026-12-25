@@ -13,13 +13,14 @@ dependencies {
     implementation(project(":checkpoint-saver"))
     implementation(project(":store-postgres"))
     implementation(project(":trace-langgraph4j"))
-    // The assessing agent and what the shop remembers about a customer.
+    // The agent that reads messages, its conversation, and what is remembered about a customer.
+    implementation(project(":managed-context"))
     implementation(project(":adk-session"))
     implementation(project(":graph-context"))
     // Metrics and spans, printed by the OpenTelemetry SDK.
     implementation(project(":otel"))
     implementation("io.opentelemetry:opentelemetry-sdk:1.45.0")
-    // An optional real model, through the adapter planned for Bedrock: TRIPS_MODEL=ollama.
+    // An optional real model: TRIPS_MODEL=ollama or openai. The adapter lets ADK's summariser use it too.
     implementation("com.google.adk:google-adk-langchain4j:${property("adkVersion")}")
     implementation("dev.langchain4j:langchain4j-ollama:${property("langchain4jVersion")}")
     implementation("dev.langchain4j:langchain4j-open-ai:${property("langchain4jVersion")}")
