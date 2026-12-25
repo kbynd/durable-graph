@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Kotlin library that adds a causal trace, a durable event log and ADK context to **LangGraph4j** graphs.
 
-Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `agent-tools`, `adk-session`, `graph-context`, `testkit`, and `spikes/`.
+Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `agent-tools`, `adk-session`, `graph-context`, `managed-context`, `testkit`, and `spikes/`.
 
 - Design note: https://claude.ai/artifact/BJWZ5nY8QZBQc2otK5Vkz5
 - Feature list and implementation plan (step numbers below refer to it): https://claude.ai/artifact/CWFX8ivfa3L6RSXAzuSsgG
@@ -70,6 +70,7 @@ No linter is configured.
 - A destructive node (`saver.effect`, `Effect`) writes `EFFECT` events through the held run: `started` before the call, `done` with the update after. A replaced worker fails the first append, so it never calls. A rerun finds done, nothing, or started-only (unknown outcome, decided by `UnknownOutcome`). `Effect` has no defaults, and its retry choice travels with the failure (`EffectFailure`), so a parallel group or subgraph cannot hand it the global policy. Do not give the saver a way to call an effect node without recording.
 - What a destructive node threw (`EffectFailure`) is never taken for a fault of the log's database, whatever it is, and neither is an SQL error of a lasting class (`LASTING_SQL_ERRORS`): `Runner.isTransient`. A failed append inside `effect` is not wrapped in `EffectFailure`, so it still leaves the lease to run out.
 - `agent-tools` puts `saver.effect` around single tools of the stock `AgentExecutor`, whose tools run in a conditional edge that `effect`, `reusing` and `addTracing` do not reach. Its key holds the message count and the call's index, not only the model's call id, which some models repeat. A protected tool's error must never reach the model as text: it would ask for the work again.
+- `managed-context` lets ADK's compactor do the summarising and only chooses what the stock agent's model is given. Graph state owns messages and facts, the ADK session the summary and memory; what is read from the session never goes back into `messages`. The record of facts goes right before the message to answer, never at the top: models believe the later of two values (measured; `ManagedContextModelTest`). Messages are compared with their copies by what they say (`said()`), not by ids or attributes, which the default serializer loses. A reply is copied to the session before the checkpoint that holds it, so a rerun must look there before it asks the model. Changed messages mean a new session, named by the old one (`durable.replacedBy`) only once it is complete.
 - Timers and retry counts live in the log (`TIMER_SET`, `TIMER_FIRED`, `RUN_FAILED`); the queue only holds when a run is next due. A fired timer is a wake, a new timer drops the earlier wake, and a saved or released checkpoint restarts the retry count.
 - The saver's methods for a claimed run (`recordTimer`, `recordFailure`) never reload a run it gave up.
 - Pass LangGraph4j a shared `emitterExecutor` (the runner does): without one, 1.9.10 starts a thread pool per invocation and tests with many runs exhaust the process's threads.

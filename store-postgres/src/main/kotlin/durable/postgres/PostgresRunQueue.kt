@@ -17,9 +17,20 @@ import javax.sql.DataSource
  * Postgres-backed [RunQueue]. Workers claim with `SKIP LOCKED`, so they do not
  * wait for each other, and leases are timed by the database clock.
  *
+ * **Several graphs in one database** need a queue each, told apart by [name]: a runner takes any
+ * new run of its queue, whatever graph it was meant for. The name says which runs are [submit]ted,
+ * [claim]ed and counted in the [backlog]. A run id is unique in the database, and everything that
+ * is given one works from any queue, so [durable.Cleanup] and [durable.Archiver] need only one of them.
+ *
  * Call [migrate] before first use.
  */
-public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
+public class PostgresRunQueue(private val ds: DataSource, private val name: String) : RunQueue {
+    /** The queue without a name of its own, for a database with one graph. */
+    public constructor(ds: DataSource) : this(ds, DEFAULT_QUEUE)
+
+    init {
+        require(name.isNotBlank()) { "a queue's name cannot be blank" }
+    }
 
     /** Creates or upgrades the tables, the event log's too. Safe to call at every start. */
     public fun migrate() {
@@ -29,9 +40,12 @@ public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
     override fun submit(runId: String): Boolean {
         requireStorable(runId, emptyList())
         return update(
-            "INSERT INTO durable_runs (run_id, status, due_at) VALUES (?, 'RUNNABLE', clock_timestamp()) " +
+            "INSERT INTO durable_runs (run_id, queue, status, due_at) VALUES (?, ?, 'RUNNABLE', clock_timestamp()) " +
                 "ON CONFLICT (run_id) DO NOTHING",
-        ) { setString(1, runId) }
+        ) {
+            setString(1, runId)
+            setString(2, name)
+        }
     }
 
     override fun claim(owner: String, leaseMillis: Long, limit: Int, excluding: Set<String>): List<Lease> =
@@ -41,7 +55,7 @@ public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                     """
                     WITH due AS (
                         SELECT run_id, due_at FROM durable_runs
-                        WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
+                        WHERE queue = ? AND status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
                             AND run_id <> ALL (?)
                         ORDER BY due_at
                         LIMIT ?
@@ -56,10 +70,11 @@ public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
                         GREATEST(0, (EXTRACT(EPOCH FROM clock_timestamp() - due.due_at) * 1000)::bigint)
                     """.trimIndent(),
                 ).use { ps ->
-                    ps.setArray(1, c.createArrayOf("text", excluding.toTypedArray()))
-                    ps.setInt(2, limit)
-                    ps.setString(3, owner)
-                    ps.setLong(4, leaseMillis)
+                    ps.setString(1, name)
+                    ps.setArray(2, c.createArrayOf("text", excluding.toTypedArray()))
+                    ps.setInt(3, limit)
+                    ps.setString(4, owner)
+                    ps.setLong(5, leaseMillis)
                     ps.executeQuery().use { rs ->
                         generateSequence {
                             if (rs.next()) Lease(rs.getString(1), owner, rs.getLong(2), rs.getInt(3), rs.getLong(4)) else null
@@ -131,9 +146,9 @@ public class PostgresRunQueue(private val ds: DataSource) : RunQueue {
             """
             SELECT count(*), COALESCE(MAX((EXTRACT(EPOCH FROM clock_timestamp() - due_at) * 1000)::bigint), 0)
             FROM durable_runs
-            WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
+            WHERE queue = ? AND status IN ('RUNNABLE', 'RUNNING', 'SLEEPING') AND due_at <= clock_timestamp()
             """.trimIndent(),
-        ).use { ps -> ps.executeQuery().use { rs -> rs.next(); Backlog(rs.getInt(1), rs.getLong(2)) } }
+        ).use { ps -> ps.setString(1, name); ps.executeQuery().use { rs -> rs.next(); Backlog(rs.getInt(1), rs.getLong(2)) } }
     }
 
     override fun statuses(runIds: Collection<String>): Map<String, RunStatus> = ds.connection.use { c ->

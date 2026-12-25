@@ -29,6 +29,7 @@ OPENAI_API_KEY="$(grep -oE 'sk-[A-Za-z0-9_-]+' ~/path/to/key)" DURABLE_MODEL=ope
 | Token threshold | The adapter's token counts reach ADK and trigger compaction |
 | Graph rerun | `runOnce` does not ask the model again after a failure |
 | User context (three tests) | A changed value reaches the instruction; with OpenAI, the model answers with it: with a plain instruction, with one saying it replaces earlier turns, and after summarising |
+| Managed context | A 40-message conversation over many runs, summarised by the model: exact facts and customer memory are answered right, with OpenAI. What was only said in the chat is printed, not judged |
 
 Assertions are about what is stored and sent, not wording. Whether the model *uses* a fact from a summary is checked only with OpenAI.
 
