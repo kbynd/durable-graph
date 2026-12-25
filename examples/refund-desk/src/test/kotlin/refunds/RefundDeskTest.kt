@@ -41,7 +41,7 @@ class RefundDeskTest {
         snapshotEvery: Int = 10,
     ) = Desk(url, Shop.Knobs(paymentDelayMillis = 0), managerHas, lease, telemetry = telemetry, filesIfNew = files, snapshotEvery = snapshotEvery).also {
             desks += it
-            it.runner.start()
+            it.start()
         }
 
     private fun Desk.status(order: String) = runner.status(Desk.caseOf(order))?.status

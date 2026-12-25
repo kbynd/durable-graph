@@ -97,19 +97,53 @@ desk remembered ana    # {refunded=[A-100, A-101]}
 desk open A-102        # SLEEPING: waiting for a manager
 ```
 
-### 7. Archive and forget
+### 7. A customer chats with the desk
+
+```bash
+desk chat ana "I want a refund for A-100"
+desk chat ana "How is it going?"            # knows how the case ended, though nobody said so in the chat
+desk chat ana "A voucher for A-100 please"
+desk chat ana "A voucher for A-100 please"  # there is only one for each order
+desk chat ben "A voucher for A-100 please"  # not his order
+desk vouchers ana
+```
+
+`Chat.kt` is LangGraph4j's ready-made agent with two additions:
+
+- **A managed context.** Each message is a run of its own. The model gets the latest messages, a summary of the older ones, and a record of the customer's cases and vouchers that the desk reads from the shop for each message.
+- **Protected tools.** Opening a case twice does no harm, so `openRefund` is an ordinary tool. A voucher is money: `giveVoucher` is recorded before and after, like the payment.
+
+Which customer is asking comes from the run's state, never from the model.
+
+Kill a worker while it gives a voucher, and a person has to say what happened, as with the payment. The customer can go on chatting meanwhile:
+
+```bash
+PAYMENT_DELAY_MS=600000 desk worker
+desk chat dee "A voucher for D-400 please"  # no answer; kill -9 the worker once `desk vouchers dee` shows D-400
+desk worker
+desk chat dee "Are you there?"
+desk voucher dee given
+```
+
+The chat's model is scripted: it understands `refund <order>` and `voucher <order>`, and answers anything else with the record. For a real one, which sends the chat to OpenAI, start the worker with a key:
+
+```bash
+CHAT_MODEL=gpt-4o-mini OPENAI_API_KEY=... desk worker
+```
+
+### 8. Archive and forget
 
 ```bash
 desk archive 0         # archive what has been quiet for 0 seconds; without a number, 30 days
 desk storage           # the log shrank, and there are archive files
 desk trace A-100       # still readable
-desk forget ana        # everything the desk holds about ana, receipts included
+desk forget ana        # everything the desk holds about ana, receipts and chat included
 desk expire 0          # or erase whatever has been quiet, as a retention job would
 ```
 
 While `A-102` waits, `ana`'s agent conversations are all kept: a pending run of hers might need them. An archived case can be looked at, and nothing more can be done with it. After `forget`, her cases cannot be opened again. `Cleanup` erases what the library holds and tells the desk, which then deletes the receipts (`ErasureListener` in `Desk.kt`). The shop's own tables (`payments`, `messages`) are the shop's to clear.
 
-### 8. Metrics
+### 9. Metrics
 
 ```bash
 METRICS_SECONDS=15 desk worker
@@ -123,23 +157,27 @@ The worker prints the library's metrics and a span for each time it holds a case
 | --- | --- |
 | `Desk.kt` | All the setup: the stack of stores, queue, saver, runner, retries, timers, archiving and erasure. Start here |
 | `RefundGraph.kt` | The graph, and how the payment is protected |
+| `Chat.kt` | The chat: the ready-made agent, its tools, and what it is told |
 | `Attachments.kt` | A fake document store, with versions |
 | `Assessor.kt` | The ADK agent and its scripted model |
 | `Metrics.kt` | The OpenTelemetry setup |
 | `Shop.kt` | The fake shop and payment provider, and what can be made to go wrong |
 | `Main.kt` | The commands |
 | `RefundDeskTest.kt` | This story as tests, with a real worker process killed mid-payment |
+| `ChatTest.kt` | The chat as tests, with a worker killed while giving a voucher |
 
 ## What the library asks of you
 
 - **A node can run twice.** `notify` sends the idempotency key with its message; `pay` is also a destructive node.
 - **Name the pause you answer** (`node =` in `signal`), or a late answer can approve something else.
 - **Stack the stores in the right order** (`Desk.kt`): archiving on the database, offloading on top, and everything else reading through the top one.
+- **Give each graph its own queue** (`Desk.kt`): a runner takes any new run it finds in its queue.
+- **Give a chat its facts with every message** (`Desk.say`), and have a tool that changes one update it (`answer` in `Chat.kt`).
 - **The two parallel checks are retried together.** Naming either of them in `nodeRetry` sets the policy for both.
 
 ## Not in the example
 
-A real model, an S3 blob store, a web page, and compaction of long conversations.
+An S3 blob store, a web page, and a check that whoever chats is the customer they say they are.
 
 ## Settings
 
@@ -151,5 +189,6 @@ A real model, an S3 blob store, a web page, and compaction of long conversations
 | `MANAGER_SECONDS` | 86400 | How long a manager has |
 | `PAYMENT_DELAY_MS` | 0 | How long the payment provider takes to answer |
 | `REFUNDS_FILES` | `build/refunds-files` | Where receipts, payloads and archives go. The first process to connect decides, and the others follow |
+| `CHAT_MODEL`, `OPENAI_API_KEY` | scripted | The worker's chat model |
 | `METRICS_SECONDS` | off | How often a worker prints its metrics |
 | `SNAPSHOT_EVERY` | 10 | Checkpoints are stored as changes, with a whole one this often; 0 stores each whole |

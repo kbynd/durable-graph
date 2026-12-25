@@ -21,7 +21,10 @@ private val USAGE = """
       approve <order> [senior]    a manager says yes, or a senior one once it is escalated
       reject <order> [senior]     the same, saying no
       resolve <order> paid|not-paid   say what happened to a payment of unknown outcome
+      chat <customer> "<text>" [message id]   say something to the desk, as ana, ben, chi or dee
+      voucher <customer> given|not-given      say what happened to a voucher of unknown outcome
       trace <order>               what ran, and what led to it
+      vouchers <customer>         the orders a customer has a voucher for
       payments | messages         what the shop saw
       remembered <customer>       what the shop remembers about ana, ben, chi or dee
       archive [seconds]           archive cases quiet that long (default: 30 days)
@@ -69,12 +72,33 @@ fun main(args: Array<String>) {
                 require(answer == "paid" || answer == "not-paid") { "say paid or not-paid" }
                 println(if (desk.resolve(order(), answer == "paid")) "resolved" else "there is nothing to resolve")
             }
+            "chat" -> chat(desk, requireNotNull(order) { "who says it?" }, requireNotNull(args.getOrNull(2)) { "what do they say?" }, args.getOrNull(3))
+            "voucher" -> {
+                val answer = args.getOrNull(2)
+                require(answer == "given" || answer == "not-given") { "say given or not-given" }
+                println(if (desk.resolveVoucher(requireNotNull(order) { "which customer?" }, answer == "given")) "resolved" else "there is nothing to resolve")
+            }
+            "vouchers" -> println(desk.shop.vouchers(requireNotNull(order) { "which customer?" }))
             "trace" -> println(desk.trace(order()))
             "payments" -> desk.shop.payments().forEach(::println)
             "messages" -> desk.shop.messages().forEach(::println)
             else -> println(USAGE)
         }
     }
+}
+
+/** Says it, and waits for a worker's answer. */
+private fun chat(desk: Desk, customer: String, text: String, messageId: String?) {
+    val run = if (messageId == null) desk.say(customer, text) else desk.say(customer, text, messageId)
+    repeat(300) {
+        when (desk.chats.status(run)?.status) {
+            RunStatus.DONE -> return println(desk.reply(run))
+            RunStatus.WAITING -> return println("nobody knows whether the voucher was given: check, then `voucher $customer given|not-given`")
+            RunStatus.FAILED -> return println("no answer: ${desk.chats.status(run)?.error}")
+            else -> Thread.sleep(200)
+        }
+    }
+    println("no answer yet. Is a worker running?")
 }
 
 /** Stands for a scanned receipt: about 200 KB. */
@@ -108,7 +132,7 @@ private fun worker(url: String) {
     val metrics = System.getenv("METRICS_SECONDS")?.toLong()?.let { Metrics(Duration.ofSeconds(it)) { line -> println("worker $name: $line") } }
     val desk = Desk(url, listener = listener, telemetry = metrics?.telemetry ?: Telemetry.NONE)
     Runtime.getRuntime().addShutdownHook(Thread { desk.close(); metrics?.close() })
-    desk.runner.start()
+    desk.start()
     println("worker $name is working. Ctrl-C to stop, kill -9 $name to crash it.")
     Thread.currentThread().join()
 }
