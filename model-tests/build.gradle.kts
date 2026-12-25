@@ -10,6 +10,7 @@ repositories {
 dependencies {
     testImplementation(project(":adk-session"))
     testImplementation(project(":checkpoint-saver"))
+    testImplementation(project(":managed-context"))
     testImplementation(project(":store-postgres"))
     testImplementation(project(":testkit"))
     testImplementation("com.google.adk:google-adk-langchain4j:${property("adkVersion")}")

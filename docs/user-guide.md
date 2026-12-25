@@ -847,6 +847,72 @@ graph.addNode("chat", AsyncNodeActionWithConfig<AgentState> { state, config ->
 - Every load reads the whole session log.
 - Tested with a scripted model, `gpt-4o-mini` and a small local model: see the [model tests](../model-tests/README.md).
 
+## Managed context for a stock agent
+
+LangGraph4j's ready-made agent sends the model every message, or the last few. The first grows without limit and repeats values that have changed since; the second forgets. The `managed-context` module gives it a compact context instead, with ADK writing the summaries:
+
+```kotlin
+val settings = ManagedContextSettings()
+settings.facts = listOf("orderId", "refundAmount")   // state keys the model must know exactly
+settings.memory = listOf("language")                 // user state keys to tell it
+settings.conversationKey = "conversationId"          // state key: one conversation, many runs
+
+val compactor = TailRetentionEventCompactor(LlmEventSummarizer(summaryModel), 10, 2_000)  // ADK's: keep 10 messages, start at 2,000 tokens
+val context = ManagedContext(LogSessionService(store, conversations), compactor, "shop", "customerId", settings)
+
+val agent = AgentExecutor.builder().stateSerializer(messageIdSerializer()).chatModel(model).managedContext(context).build()
+    .compile(CompileConfig.builder().checkpointSaver(saver).build())
+
+// One run for each thing the customer says: only the new message, and the facts as they are now
+runner.submit("chat-42-$messageId", mapOf(
+    "messages" to customerMessage("Where is my refund?", messageId),
+    "customerId" to "user-1", "conversationId" to "chat-42",
+    "orderId" to "A-1", "refundAmount" to 850,
+), Subject.known("user-1"))
+```
+
+Before each call the model is given a **record**, then the messages the summary does not cover:
+
+```
+Current record, which replaces anything said earlier in the conversation:
+- orderId: A-1
+- refundAmount: 850
+Known about this customer:
+- language: de
+Earlier in this conversation (summary):
+...
+```
+
+| | Owned by | Also found in |
+| --- | --- | --- |
+| This run's messages, and the facts | The graph's state | The ADK session (messages as they were, facts as session state) |
+| Earlier runs' messages, and the summary | The ADK session | |
+| What is remembered about the customer | The ADK [user state](#long-term-user-context) | |
+| The record the model was last given | | The graph's state, as `managedContext` |
+
+- **Put what must be right in `facts`**, a promise or an agreed date included. A summary can lose it: with `gpt-4o-mini`, one of ours lost a promised gift. A fact that a run's state does not hold is not told, so give each run the current ones.
+- **A changed value needs nothing more**: the record says the new one and that it counts. A customer who corrects themselves just sends another message.
+- **A message taken back is another matter.** If one that was already copied is changed or removed in the graph's state, the conversation goes on in a new session with the messages that still stand, because a summary may repeat what was removed. It costs one new summary. The old session is not sent to a model again but stays in the log: this is not [erasing](#deleting-user-data).
+- **An answer is recorded as soon as it is there.** If a worker is lost before its next checkpoint, the next one uses it and does not ask the model again.
+- **One run at a time for a conversation.** A second one is refused, and tried again when its lease has run out: up to 30 seconds by default. Submit the next message when the run before it is finished.
+- Give the runs **the same subject** as the session service derives, so that erasing a customer finds both.
+- Each call of the model reads the conversation's whole session log, and the user state's. An error of the summary model fails the step, which your `retry` policy tries again.
+- `managedContext` replaces a `conversationContextPolicy`. `AgentExecutorEx` is not supported.
+
+### Message ids
+
+LangGraph4j drops a message equal to one it already has. A customer's second "yes" is then lost, and so is a second identical answer. `customerMessage` gives a message an id, so that a repeat is kept and a redelivery is still dropped:
+
+```kotlin
+customerMessage("yes", id = webhook.messageId)
+customerMessage("yes", conversation = "chat-42", sentAt = webhook.sentAt)    // for a channel without ids
+```
+
+- `sentAt` must be the time **the channel** put on the message. The time you received it is another one at each delivery.
+- Replies are given ids too, from the message they answer, and tool calls if the model repeats or omits theirs.
+- **Use `messageIdSerializer()`** (the agent's JSON format, and it reads what that wrote) or `Serializers.STD`. The agent's default loses a customer message's id at the first checkpoint, and a message delivered again is then taken for a new one.
+- With a run per message, make the run id from the message id, as above: `submit` then refuses the second delivery.
+
 ## Long-term user context
 
 What should outlast one conversation, such as a name or a preference, goes in the **user state**: ADK's `user:` entries, shared by all of a user's sessions. You can use it without a session:

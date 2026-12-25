@@ -9,6 +9,8 @@ include("runner")
 include("agent-tools")
 include("adk-session")
 include("graph-context")
+// Compact, exact context for LangGraph4j's stock agent, over an ADK session.
+include("managed-context")
 // Reports metrics and spans to OpenTelemetry.
 include("otel")
 // Opt-in tests against a real model: see model-tests/README.md.
