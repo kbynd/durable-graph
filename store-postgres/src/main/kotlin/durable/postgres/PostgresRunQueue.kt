@@ -63,7 +63,7 @@ public class PostgresRunQueue(private val ds: DataSource, private val name: Stri
                     )
                     UPDATE durable_runs r
                     SET status = 'RUNNING', owner = ?, epoch = r.epoch + 1, attempts = r.attempts + 1,
-                        error = NULL, due_at = clock_timestamp() + ? * INTERVAL '1 millisecond'
+                        error = NULL, nudged = FALSE, due_at = clock_timestamp() + ? * INTERVAL '1 millisecond'
                     FROM due
                     WHERE r.run_id = due.run_id
                     RETURNING r.run_id, r.epoch, r.attempts,
@@ -94,14 +94,18 @@ public class PostgresRunQueue(private val ds: DataSource, private val name: Stri
     override fun finish(lease: Lease, status: RunStatus, error: String?, delayMillis: Long): Boolean {
         requireFinishable(status, delayMillis)
         requireStorable(lease.runId, listOf(NewEvent(Kind.NODE_FAILED, payload = error)))
+        // One statement, so that a nudge comes either before it, and counts, or after, and finds the run paused.
+        val pauses = status == RunStatus.WAITING || status == RunStatus.SLEEPING
         return update(
-            "UPDATE durable_runs SET status = ?, owner = NULL, attempts = 0, error = ?, " +
-                "due_at = clock_timestamp() + ? * INTERVAL '1 millisecond' $HELD",
+            "UPDATE durable_runs SET status = CASE WHEN nudged AND ? THEN 'RUNNABLE' ELSE ? END, owner = NULL, attempts = 0, " +
+                "error = ?, due_at = clock_timestamp() + CASE WHEN nudged AND ? THEN 0 ELSE ? END * INTERVAL '1 millisecond' $HELD",
         ) {
-            setString(1, status.name)
-            setString(2, error)
-            setLong(3, delayMillis)
-            held(4, lease)
+            setBoolean(1, pauses)
+            setString(2, status.name)
+            setString(3, error)
+            setBoolean(4, pauses)
+            setLong(5, delayMillis)
+            held(6, lease)
         }
     }
 
@@ -133,6 +137,9 @@ public class PostgresRunQueue(private val ds: DataSource, private val name: Stri
         "UPDATE durable_runs SET status = 'RUNNABLE', attempts = 0, error = NULL, due_at = clock_timestamp() " +
             "WHERE run_id = ? AND status IN ('WAITING', 'SLEEPING', 'FAILED')",
     ) { setString(1, runId) }
+
+    override fun nudge(runId: String): Boolean =
+        update("UPDATE durable_runs SET nudged = TRUE WHERE run_id = ? AND status = 'RUNNING'") { setString(1, runId) }
 
     override fun get(runId: String): RunInfo? = ds.connection.use { c ->
         c.prepareStatement("SELECT * FROM durable_runs WHERE run_id = ?").use { ps ->

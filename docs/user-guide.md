@@ -609,11 +609,25 @@ val result = runner.signal("order-42", signalId = webhook.eventId, update = mapO
 - **One effect per id**, for the life of the run's log, from any process: after the run has paused again or finished too.
 - **A pause takes one signal.** A second one, with another id, is `NOT_WAITING`.
 - **Name the pause** with `node`, the node the run will go on to. Without it, a signal never delivered to an earlier pause can answer a later one.
-- **Signals are not stored for later.** One that arrives before the run has paused is `NOT_WAITING`, so the sender must try again. A node that asks for approval should expect a quick answer to come too early.
+- **`signal` stores nothing for later.** One that arrives before the run has paused is `NOT_WAITING`: try again, or use `signalOrKeep` (below). A node that asks for approval should expect a quick answer to come too early.
 - If `signal` throws, call it again with the same id.
 - The library receives no webhooks itself: call `signal` from your handler.
 
-`wake` does the same without an id, for a person or a script acting once. Use one or the other for a given pause.
+**Answers that come early.** `signalOrKeep` keeps a signal that arrives before its pause, and the run takes it when it gets there:
+
+```kotlin
+val result = runner.signalOrKeep("order-42", signalId = webhook.eventId, node = "ship", update = mapOf("approved" to true))
+```
+
+- It returns `KEPT` if the run is not at that pause yet, and otherwise what `signal` returns. A webhook handler can acknowledge `KEPT`: it is stored, and a redelivery is a `DUPLICATE`. `NOT_WAITING` means that the run was never submitted, is done or was cancelled.
+- `node` is required, and must be a node of the graph. Kept signals for a node are taken in order, one to a pause.
+- **An answer that comes too late is kept as well.** If the run goes back to that node in a loop, it answers the next pass. A timer that moved the run on, a chat's next turn: where a late answer must not count, use `signal`, which refuses it.
+- `KEPT` does not promise that the run takes it: the run may end or go another way.
+- A run that finds a kept answer at its pause goes on at the next poll, by default within half a second. The listener is still told that it paused.
+- Kept signals are erased and archived with the run.
+- **Upgrade every worker first.** An older version does not look for kept signals.
+
+`wake` does the same as `signal` without an id, for a person or a script acting once. Use one or the other for a given pause.
 
 ```kotlin
 runner.wake("order-42", mapOf("approved" to true))

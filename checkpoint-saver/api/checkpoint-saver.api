@@ -16,6 +16,8 @@ public final class durable/saver/EventLogCheckpointSaver : org/bsc/langgraph4j/c
 	public static final field GIVEN_UP Ljava/lang/String;
 	public static final field HEAD_LENGTH I
 	public static final field INPUT_FORMAT Ljava/lang/String;
+	public static final field KEEP_ATTEMPTS I
+	public static final field KEPT_FORMAT Ljava/lang/String;
 	public static final field RESULT_FORMAT Ljava/lang/String;
 	public static final field RETRYING Ljava/lang/String;
 	public static final field SIGNAL_FORMAT Ljava/lang/String;

@@ -82,6 +82,8 @@ internal object PostgresSchema {
             "DROP INDEX durable_runs_due",
             "CREATE INDEX durable_runs_due ON durable_runs (queue, due_at) WHERE status IN ('RUNNABLE', 'RUNNING', 'SLEEPING')",
         ),
+        // 8: a run to look at again when its worker leaves it paused.
+        listOf("ALTER TABLE durable_runs ADD COLUMN nudged BOOLEAN NOT NULL DEFAULT FALSE"),
     )
 
     val version = migrations.size

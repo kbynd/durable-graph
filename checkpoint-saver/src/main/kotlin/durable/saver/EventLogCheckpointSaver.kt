@@ -361,6 +361,52 @@ public class EventLogCheckpointSaver<S : AgentState>(
         store.append(runId, at.nextSeq, listOf(signal, wake(checkpointId, update)))
     }
 
+    /**
+     * Keeps a signal for the run's next pause before [node], in a log beside the run's: the run's
+     * own log can be written only by its worker while it has one. False if one with this id is
+     * kept already. The log is named like a subgraph's, so that it is erased and archived with the run.
+     */
+    @InternalDurableApi public fun keepSignal(runId: String, signalId: String, node: String, update: Map<String, Any>): Boolean {
+        require('\n' !in signalId && '\n' !in node) { "a signal's id and node must not contain newlines" }
+        val payload = "$KEPT_FORMAT\n$signalId\n$node\n${serializer.writeDataAsString(update)}"
+        repeat(KEEP_ATTEMPTS) {
+            val kept = store.read(keptSignals(runId))
+            if (kept.any { it.payload!!.split("\n", limit = 3)[1] == signalId }) return false
+            try {
+                store.append(keptSignals(runId), kept.size.toLong(), listOf(NewEvent(Kind.SIGNAL, node = node, payload = payload)))
+                return true
+            } catch (e: LogErasedException) {
+                throw e
+            } catch (e: ConcurrencyException) {
+                // Another signal was kept in between: look again, it may be this one.
+            }
+        }
+        throw ConcurrencyException("run $runId: too many signals are being kept for it at once")
+    }
+
+    /**
+     * Answers the pause the held run is at with the first signal kept for it that was never
+     * delivered, recording it as [recordSignal] does. False, writing nothing, if there is none.
+     */
+    @Synchronized
+    @InternalDurableApi public fun deliverKeptSignal(runId: String): Boolean {
+        val latest = checkNotNull(held(runId).checkpoints.peek()) { "run $runId has no checkpoint" }
+        val kept = store.read(keptSignals(runId)).filter { it.node == latest.nextNodeId() }
+        if (kept.isEmpty()) return false
+        val delivered = load(runId).signals.map { it.value }.toSet()
+        for (signal in kept) {
+            val (format, signalId, _, update) = signal.payload!!.split("\n", limit = 4)
+            check(format == KEPT_FORMAT) { "run $runId: unknown kept signal format $format" }
+            if (signalId in delivered) continue
+            append(runId, NewEvent(Kind.SIGNAL, payload = "$SIGNAL_FORMAT\n$signalId"), wake(latest.id(), read(update)))
+            return true
+        }
+        return false
+    }
+
+    /** No node can be meant: LangGraph4j's own subgraph logs end in a node's name. */
+    private fun keptSignals(runId: String) = "${runId}_subgraph_/signals"
+
     private fun read(data: String): Map<String, Any> = decode(data).data()
 
     @Synchronized
@@ -943,6 +989,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         const val TIMER_FORMAT = "timer1"
         const val FAILURE_FORMAT = "fail1"
         const val SIGNAL_FORMAT = "sig1"
+        const val KEPT_FORMAT = "kept1"
         const val EFFECT_FORMAT = "eff1"
         const val EFFECT_STARTED = "started"
         const val EFFECT_DONE = "done"
@@ -951,6 +998,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
         const val GIVEN_UP = "final"
 
         const val CLAIM_ATTEMPTS = 20
+        const val KEEP_ATTEMPTS = 100
         const val CANCEL_ATTEMPTS = 20
 
         /** Enough for a checkpoint's header lines unless node names are very long. */

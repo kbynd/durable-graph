@@ -103,7 +103,8 @@ public interface RunQueue {
     /**
      * Ends a lease, leaving the run in any status but [RunStatus.RUNNING]. A
      * run left [RunStatus.RUNNABLE] or [RunStatus.SLEEPING] is not claimed for
-     * [delayMillis]; other statuses take no delay. False, changing nothing, if
+     * [delayMillis]; other statuses take no delay. A run that was [nudge]d is not
+     * left to wait or sleep, but runnable at once. False, changing nothing, if
      * the lease no longer holds. [error] must pass [requireStorable].
      */
     public fun finish(lease: Lease, status: RunStatus, error: String? = null, delayMillis: Long = 0): Boolean
@@ -128,6 +129,14 @@ public interface RunQueue {
 
     /** Makes a waiting, sleeping or failed run runnable at once. False, changing nothing, otherwise. */
     public fun wake(runId: String): Boolean
+
+    /**
+     * Has a run that a worker holds looked at again: when the worker leaves it [RunStatus.WAITING]
+     * or [RunStatus.SLEEPING], it is [RunStatus.RUNNABLE] at once instead. For something written
+     * for the run that its worker may have just missed. The next claim forgets it, since whoever
+     * claims the run looks afresh. False, changing nothing, if no worker has the run.
+     */
+    public fun nudge(runId: String): Boolean
 
     public fun get(runId: String): RunInfo?
 

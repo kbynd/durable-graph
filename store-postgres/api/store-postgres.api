@@ -41,6 +41,7 @@ public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
 	public fun handBack (Ldurable/Lease;JLjava/lang/String;)Z
 	public fun heartbeat (Ldurable/Lease;J)Z
 	public final fun migrate ()V
+	public fun nudge (Ljava/lang/String;)Z
 	public fun remove (Ljava/lang/String;)Z
 	public fun statuses (Ljava/util/Collection;)Ljava/util/Map;
 	public fun submit (Ljava/lang/String;)Z
