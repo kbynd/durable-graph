@@ -19,7 +19,7 @@ dependencies {
     implementation(project(":graph-context"))
     // Metrics and spans, printed by the OpenTelemetry SDK.
     implementation(project(":otel"))
-    implementation("io.opentelemetry:opentelemetry-sdk:1.45.0")
+    implementation("io.opentelemetry:opentelemetry-sdk:1.69.1")
     // An optional real model: TRIPS_MODEL=ollama or openai. The adapter lets ADK's summariser use it too.
     implementation("com.google.adk:google-adk-langchain4j:${property("adkVersion")}")
     implementation("dev.langchain4j:langchain4j-ollama:${property("langchain4jVersion")}")
@@ -30,9 +30,9 @@ dependencies {
     implementation(platform("io.zonky.test.postgres:embedded-postgres-binaries-bom:${property("postgresBinariesVersion")}"))
     implementation("io.zonky.test:embedded-postgres:${property("embeddedPostgresVersion")}")
     runtimeOnly("io.zonky.test.postgres:embedded-postgres-binaries-darwin-arm64v8")
-    runtimeOnly("org.slf4j:slf4j-nop:2.0.16")
+    runtimeOnly("org.slf4j:slf4j-nop:2.0.20")
     testImplementation(project(":testkit"))
-    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:1.45.0")
+    testImplementation("io.opentelemetry:opentelemetry-sdk-testing:1.69.1")
     testImplementation(kotlin("test"))
     testImplementation(kotlin("test-junit5"))
     testImplementation(platform("org.junit:junit-bom:5.10.5"))

@@ -15,7 +15,7 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation(platform("org.junit:junit-bom:5.10.5"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
-    testRuntimeOnly("org.slf4j:slf4j-nop:2.0.16")
+    testRuntimeOnly("org.slf4j:slf4j-nop:2.0.20")
 }
 
 kotlin {
