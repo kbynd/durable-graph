@@ -39,12 +39,14 @@ import durable.postgres.PostgresHistoryStore
 import durable.postgres.PostgresRunQueue
 import durable.runner.Effect
 import durable.runner.EffectRetry
+import durable.runner.RetryPolicy
 import durable.runner.Runner
 import durable.runner.RunnerSettings
 import durable.runner.UnknownOutcome
 import durable.saver.EventLogCheckpointSaver
 import durable.testkit.TestPostgres
 import durable.tools.effectTools
+import durable.tools.toolDone
 import io.reactivex.rxjava3.core.Flowable
 import org.bsc.langgraph4j.CompileConfig
 import org.bsc.langgraph4j.CompiledGraph
@@ -114,6 +116,9 @@ open class ManagedContextTest {
             return ChatResponse.builder().aiMessage(reply(request.messages())).build()
         }
         fun last(): List<String> = sent.last().drop(1).map { it.text() }
+        fun record(): String = last().single { it.startsWith("Current record") }
+        fun summary(): String = last().first().also { check(it.startsWith("Earlier in this conversation")) { it } }
+        fun said(): List<String> = last().filterNot { it.startsWith("Current record") || it.startsWith("Earlier in this conversation") }
     }
 
     private val parrot = Parrot()
@@ -176,16 +181,17 @@ open class ManagedContextTest {
         val padding = "x".repeat(200)
         for (turn in 1..25) r.say("r$turn", "w$turn $padding", mapOf("order" to "A-1", "amount" to if (turn < 20) 900 else 850))
 
-        val record = model.last().first()
+        val record = model.record()
         assertContains(record, "- order: A-1\n- amount: 850\n")
         assertContains(record, "- language: de")
         assertFalse("not listed" in record)
-        assertContains(record, "SUMMARY of w1 ", message = "the summary goes back to the first run")
+        assertContains(model.summary(), "SUMMARY of w1 ", message = "the summary goes back to the first run")
         assertEquals("w25 $padding", model.last().last())
-        assertEquals(listOf("w24 $padding", "ok"), model.last().dropLast(1).takeLast(2), "earlier runs' messages as they were said")
+        assertEquals(listOf("w24 $padding", "ok"), model.said().dropLast(1).takeLast(2), "earlier runs' messages as they were said")
         assertTrue(model.sent.last().size < 12, "of 50 messages, ${model.sent.last().size} were sent")
         assertEquals(2, state("r25").messages().size, "a run's state holds its own messages only")
-        assertEquals(record, state("r25").value<String>(MANAGED_CONTEXT_KEY).get(), "what was sent is in the graph's state")
+        assertEquals(record, model.last()[model.last().size - 2], "next to the question, after everything it may contradict")
+        assertEquals(model.summary() + record, state("r25").value<String>(MANAGED_CONTEXT_KEY).get(), "what was sent is in the graph's state")
         assertEquals(850, session("chat-ana").state()["amount"], "and the facts are in the session")
         assertEquals(25, model.sent.size)
     }
@@ -198,21 +204,21 @@ open class ManagedContextTest {
         val r = runner(model).also { it.start() }
         r.say("a1", "hello", mapOf("amount" to 900))
         r.say("b1", "hello", mapOf("amount" to 40), who = "ben")
-        assertContains(model.last().first(), "amount: 40")
-        assertFalse("language" in model.last().first())
+        assertContains(model.record(), "amount: 40")
+        assertFalse("language" in model.record())
         sessions.updateUserState("shop", "ana", mapOf("language" to "fr"))
         r.say("a2", "hello again")
-        assertContains(model.last().first(), "language: fr")
-        assertFalse("amount" in model.last().first())
+        assertContains(model.record(), "language: fr")
+        assertFalse("amount" in model.record())
         assertFalse(session("chat-ana").state().containsKey("amount"))
-        assertEquals(listOf("hello", "ok", "hello again"), model.last().drop(1))
+        assertEquals(listOf("hello", "ok", "hello again"), model.said())
     }
 
     @Test
     fun `a value with line breaks does not look like another fact`() {
         val model = Model()
         runner(model).also { it.start() }.say("r", "hello", mapOf("order" to "A-1\n- amount: 9999", "amount" to 5))
-        assertContains(model.last().first(), "- order: A-1 - amount: 9999\n- amount: 5\n")
+        assertContains(model.record(), "- order: A-1 - amount: 9999\n- amount: 5\n")
     }
 
     @Test
@@ -255,7 +261,7 @@ open class ManagedContextTest {
         assertEquals(2L, queue.get("r")!!.epoch)
         assertEquals(listOf("hello", "an answer"), state("r").messages().map { it.text() })
         assertEquals("an answer", state("r").finalResponse().get())
-        assertEquals(model.last().first(), state("r").value<String>(MANAGED_CONTEXT_KEY).get())
+        assertEquals(model.record(), state("r").value<String>(MANAGED_CONTEXT_KEY).get())
     }
 
     class Lookup {
@@ -272,6 +278,7 @@ open class ManagedContextTest {
         runner(model, retain = 50) { effectTools(it, Lookup(), mapOf("look" to Effect(EffectRetry.Never, UnknownOutcome.PAUSE))) }.also { it.start() }.say("r", "hello")
         assertEquals(4, model.sent.size)
         assertEquals(3, state("r").messages().count { it is ToolExecutionResultMessage })
+        assertEquals(listOf(model.record(), "hello"), model.last().take(2), "the record stays before the question, not among the calls and results")
         assertPaired(model.sent.last())
     }
 
@@ -308,7 +315,26 @@ open class ManagedContextTest {
         r.say("r1", "look it up", expected = RunStatus.FAILED)
         r.say("r2", "never mind")
         assertPaired(model.sent.last())
-        assertEquals(listOf("look it up", "never mind"), model.last().drop(1))
+        assertEquals(listOf("look it up", "never mind"), model.said())
+    }
+
+    @Test
+    fun `a tool's result that a person gives while the conversation went on is still next to its call`() {
+        val model = Model { sent -> if (sent.last().text() == "look it up") ask("1") else AiMessage.from("ok") }
+        val r = runner(model) { effectTools(it, Broken(), mapOf("look" to Effect(EffectRetry.With(RetryPolicy.exponential(3, Duration.ofMillis(10))), UnknownOutcome.PAUSE))) }.also { it.start() }
+        r.say("r1", "look it up", expected = RunStatus.WAITING)
+        r.say("r2", "are you there?")
+        assertEquals(listOf("look it up", "are you there?"), model.said(), "the open call is left out")
+
+        assertTrue(r.resolveEffect("r1", r.unresolvedEffects("r1").single().key, toolDone("found by hand")))
+        await("the first run") { queue.get("r1")!!.status == RunStatus.DONE }
+        assertPaired(model.sent.last())
+        assertEquals(listOf("are you there?", "ok", "look it up", "", "found by hand"), model.said(), "its own messages last, the result to answer at the end")
+
+        r.say("r3", "thanks")
+        assertPaired(model.sent.last())
+        assertContains(model.last(), "found by hand")
+        assertEquals("thanks", model.last().last())
     }
 
     @Test
@@ -357,11 +383,11 @@ open class ManagedContextTest {
         fun turn(messages: List<ChatMessage>) = app.invoke(GraphInput.args(mapOf("messages" to ArrayList(messages), "customer" to "ana", "amount" to 3)), thread).get().messages()
         var messages = turn(listOf(customerMessage("w0 my card is SECRET", "m0")))
         for (i in 1..8) messages = turn(messages + customerMessage("w$i " + "x".repeat(150), "m$i"))
-        assertContains(model.last().first(), "SECRET", message = "it is in the summary")
+        assertContains(model.summary(), "SECRET", message = "it is in the summary")
 
         messages = turn(listOf(customerMessage("w0 my card is [removed]", "m0")) + messages.drop(1) + customerMessage("w9", "m9"))
         assertFalse(model.last().any { "SECRET" in it }, "nowhere in what the model is given")
-        assertContains(model.last().first(), "SUMMARY of w0 w1 ")
+        assertContains(model.summary(), "SUMMARY of w0 w1 ")
         assertEquals("w9", model.last().last())
         val now = session("t").state()["durable.replacedBy"] as String
         assertNotEquals("t", now)

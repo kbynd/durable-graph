@@ -28,7 +28,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 
-/** The state key that holds the record the model was last given: facts, what is known of the customer, and the summary. */
+/** The state key that holds what the model was last given besides messages: the summary, the facts, and what is known of the customer. */
 public const val MANAGED_CONTEXT_KEY: String = "managedContext"
 
 private const val MESSAGES = "messages"
@@ -68,9 +68,9 @@ public class ManagedContextSettings {
  * Before each call of the model, the run's new messages are copied to the conversation's ADK
  * session, and [compactor] may summarise the older ones there. The model is then given:
  *
- * - a **record**: the facts as they are in the graph's state now, what is remembered about the
- *   customer, and the summary;
- * - the messages the summary does not cover, as they were said.
+ * - the summary, and the messages it does not cover, as they were said;
+ * - just before the message to answer, a **record**: the facts as they are in the graph's state
+ *   now, and what is remembered about the customer.
  *
  * **Who owns what.** The graph's state owns its messages and facts, and the session has a copy.
  * The session owns the summary, and the user state the memory; the graph gets a copy of what was
@@ -148,9 +148,14 @@ public class ManagedContext(
         messages.drop(same).forEach { copy(session, run, it) }
         compactor.compact(session, sessions).blockingAwait()
 
-        val record = record(session, state)
-        val recent = recent(session, run, messages)
-        val told = RunnableConfig.builder(config).putMetadata(PREPARED, Prepared(listOf(UserMessage.from(record)) + recent)).build()
+        val summary = summary(session)?.let { "Earlier in this conversation (summary):\n${it.compactedContent().text()}\n" }
+        val facts = record(session, state)
+        val record = summary.orEmpty() + facts
+        val (earlier, current) = recent(session, run, messages)
+        // Next to the question, not first: a model that reads an old value after the record believes the old one.
+        val question = current.indexOfLast { it is UserMessage }.coerceAtLeast(0)
+        val prepared = listOfNotNull(summary?.let(UserMessage::from)) + earlier + current.take(question) + UserMessage.from(facts) + current.drop(question)
+        val told = RunnableConfig.builder(config).putMetadata(PREPARED, Prepared(prepared)).build()
         val used = session
         val finish = { update: Map<String, Any> ->
             val reply = (update[MESSAGES] as AiMessage).named(run, messages)
@@ -252,48 +257,45 @@ public class ManagedContext(
     private fun record(session: Session, state: AgentExecutor.State) = buildString {
         // One line each: a value that holds line breaks must not look like a fact of its own.
         fun line(key: String, value: Any) = append("- $key: ${value.toString().replace(LINE_BREAKS, " ")}\n")
-        append("Current record, which replaces anything said earlier in the conversation:\n")
+        append("Current record, read just now. It is newer than everything above: where they differ, the record is right.\n")
         facts(state).forEach { (key, value) -> line(key, value) }
         val known = if (memory.isEmpty()) emptyMap() else sessions.userState(appName, session.userId())
         if (memory.any { it in known }) {
             append("Known about this customer:\n")
             memory.forEach { key -> known[key]?.let { line(key, it) } }
         }
-        summary(session)?.let { append("Earlier in this conversation (summary):\n${it.compactedContent().text()}\n") }
     }
 
     private fun summary(session: Session) = events(session).lastOrNull { it.actions().compaction().isPresent }?.actions()?.compaction()?.get()
 
-    /** The messages the summary does not cover: this run's from its state, and the earlier ones as they were recorded. */
-    private fun recent(session: Session, run: String, messages: List<ChatMessage>): List<ChatMessage> {
-        val copies = copies(session)
+    /**
+     * The messages the summary does not cover: the earlier runs' as they were recorded, and then
+     * this run's from its state. Another run may have gone on while this one waited for a person,
+     * so in the session a tool's result can be far from its call. The model is given each call with
+     * its results right after it, and neither if a result is missing because the run failed or
+     * still waits: models refuse one without the other.
+     */
+    private fun recent(session: Session, run: String, messages: List<ChatMessage>): Pair<List<ChatMessage>, List<ChatMessage>> {
+        val mine = messages.iterator()
+        val copies = copies(session).map { copy -> copy to if (copy.run == run) mine.next() else copy.message }
         val until = summary(session)?.endTimestamp()
         // The message to answer is always sent, however much the compactor took.
-        var from = copies.indexOfFirst { until == null || it.event.timestamp() > until }.let { if (it < 0) copies.size - 1 else it }
-        // Models refuse a tool's result without the call before it.
-        while (from > 0 && copies[from].message is ToolExecutionResultMessage) from--
-        val mine = messages.iterator()
-        val all = copies.map { if (it.run == run) mine.next() else null }
-        return answered(copies.indices.drop(from).map { all[it] ?: copies[it].message })
-    }
+        val answering = copies.indexOfLast { it.first.run == run }
 
-    /** Without the tool calls that never got their results, because their run failed: models refuse those too. */
-    private fun answered(messages: List<ChatMessage>): List<ChatMessage> {
-        val kept = ArrayList<ChatMessage>()
-        var i = 0
-        while (i < messages.size) {
-            val message = messages[i++]
-            val calls = (message as? AiMessage)?.toolExecutionRequests().orEmpty()
-            val results = messages.drop(i).takeWhile { it is ToolExecutionResultMessage }
-            when {
-                calls.isEmpty() -> if (message !is ToolExecutionResultMessage) kept += message
-                else -> {
-                    if (results.map { (it as ToolExecutionResultMessage).id() }.containsAll(calls.map { it.id() })) kept += listOf(message) + results
-                    i += results.size
-                }
+        val earlier = ArrayList<ChatMessage>()
+        val current = ArrayList<ChatMessage>()
+        copies.forEachIndexed { i, (copy, message) ->
+            if (message is ToolExecutionResultMessage) return@forEachIndexed
+            val calls = (message as? AiMessage)?.toolExecutionRequests().orEmpty().map { it.id() }
+            val results = if (calls.isEmpty()) emptyList() else copies.withIndex().drop(i + 1)
+                .filter { (_, other) -> other.first.run == copy.run && (other.second as? ToolExecutionResultMessage)?.id() in calls }
+            if (results.size < calls.size) return@forEachIndexed
+            val places = listOf(i) + results.map { it.index }
+            if (places.any { until == null || it == answering || copies[it].first.event.timestamp() > until }) {
+                (if (copy.run == run) current else earlier) += listOf(message) + results.map { it.value.second }
             }
         }
-        return kept
+        return earlier to current
     }
 
     /** A streamed reply, whose end result goes through [finish]. */
