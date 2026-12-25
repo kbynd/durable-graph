@@ -1,0 +1,38 @@
+name: load
+
+# Runs only on the controlled machine (docs/load-testing.md): a self-hosted runner with the label
+# `load`, which does nothing else. It never runs for a pull request: a self-hosted runner executes
+# whatever the workflow says, so only code that is on `main` may reach it.
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: full, quick, or calibrate (one scenario ten times, to see how steady the machine is)
+        default: full
+  schedule:
+    - cron: "0 2 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: load
+  cancel-in-progress: false
+
+jobs:
+  load:
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, linux, load]
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: scripts/load/run.sh
+        env:
+          LOAD_PROFILE: ${{ github.event.inputs.profile || 'full' }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: load-report
+          path: build/load/*/

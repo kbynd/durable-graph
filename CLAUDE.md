@@ -22,6 +22,7 @@ Use the wrapper. The toolchain and the Gradle daemon (`gradle/gradle-daemon-jvm.
 ./gradlew :spikes:adk:test
 ./gradlew :runner:test --rerun                                    # includes chaos and kill tests
 ./gradlew :checkpoint-saver:benchmark                             # report, no pass/fail
+./gradlew :runner:load -Dload.profile=quick                       # end-to-end load, local and noisy; the controlled machine is docs/load-testing.md
 ./gradlew apiDump                                                # accept an intended public API change
 DURABLE_MODEL=ollama ./gradlew :model-tests:test                  # real model, opt-in: model-tests/README.md
 ```
@@ -106,6 +107,7 @@ No linter is configured.
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
 - Phase 3 is done, with 3.6 as hand-back rather than refusal. Signals (3.5) are `Runner.signal`; early signals are refused, not stored. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
 - Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.
+- Load tests: `LoadBenchmark` (`runner` tests) repeats each scenario on a fresh database and writes a JSON report. Numbers are compared only from the controlled machine (`scripts/load/run.sh`, `.github/workflows/load.yml`, `docs/load-testing.md`): Linux, Postgres in a container with `fsync` on, pinned to half of the cores, the generator on the other half. The local Postgres of the tests has `fsync` and `synchronous_commit` off and shares the machine, so local numbers are a floor and noisy. Targets are not set until the machine has been calibrated.
 - `examples/refund-desk` is a worked example whose tests tell the README's story, with a real worker process killed mid-payment. Keep the README and the tests in step.
 - `examples/trip-planner` is a second one, for a conversation: each customer turn is a pause answered by a signal, a model reads and rules decide, several chosen plans are booked in a loop, and a payment that timed out is left to a person. Same rule for its README and tests.
 - `nodeRetry` keys are resolved to the id a checkpoint saves: a parallel branch to its group (`parallelGroups()` in `NodeLookup.kt`), refusing different policies in one group. Listeners get what the node threw (`Runner.thrown`), not LangGraph4j's or the trace's wrappers; `nodeFailed` names the node. The retry policy is still given the innermost cause.

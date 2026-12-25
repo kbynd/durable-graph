@@ -36,3 +36,13 @@ val deltaTest by tasks.registering(Test::class) {
 }
 tasks.check { dependsOn(deltaTest) }
 
+// ./gradlew :runner:load   (see docs/load-testing.md; -Dload.* properties are passed on)
+tasks.register<JavaExec>("load") {
+    description = "Measures runs per second through Runner on Postgres, and resume time against log length."
+    mainClass.set("durable.runner.LoadBenchmarkKt")
+    classpath = sourceSets.test.get().runtimeClasspath
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(17)) })
+    // The same heap every time, so that a collection does not come at a different moment on another machine.
+    jvmArgs("-Xms2g", "-Xmx2g", "-XX:+UseG1GC")
+    systemProperties(System.getProperties().filter { (k, _) -> k.toString().startsWith("load.") }.mapKeys { it.key.toString() })
+}
