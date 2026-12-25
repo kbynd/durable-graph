@@ -327,7 +327,7 @@ A `Runner` claims the runs that need a worker, resumes each from its checkpoint,
 
 ```kotlin
 val store = PostgresHistoryStore(dataSource).apply { migrate() }
-val queue = PostgresRunQueue(dataSource)
+val queue = PostgresRunQueue(dataSource)              // one queue for each graph: PostgresRunQueue(dataSource, "chats")
 val saver = EventLogCheckpointSaver(store, serializer)
 val app = graph.compile(CompileConfig.builder().checkpointSaver(saver).build())
 
@@ -339,6 +339,7 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 ```
 
 - **One saver per runner**, and the graph compiled with it. Runners on a queue may run [different versions of a graph](#changing-a-graph).
+- **One queue for each graph.** A runner claims any new run in its queue, so two graphs in one database need queues of different names. Run ids, conversations and erasure are shared: one `Cleanup` and one `Archiver`, with either queue, look after all of them. Before you use a second queue, upgrade every process: an older version claims from all of them.
 - **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
 - **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
 
