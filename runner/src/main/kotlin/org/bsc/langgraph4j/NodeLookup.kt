@@ -2,6 +2,7 @@
 // method lists them with the ids it gives parallel groups and flattened subgraphs.
 package org.bsc.langgraph4j
 
+import durable.runner.EffectAction
 import org.bsc.langgraph4j.node.ParallelNode
 
 /** Whether this graph can go on to [nodeId], as saved in a checkpoint. */
@@ -17,3 +18,6 @@ internal fun CompiledGraph<*>.parallelGroups(): Map<String, List<String>> = stat
     .associate { edge ->
         ParallelNode.formatNodeId(edge.sourceId()) to edge.targets().mapNotNull { it.id() }
     }
+
+/** The nodes made with `effect()` that nothing has wrapped, tracing included. */
+internal fun CompiledGraph<*>.untracedEffects(): Set<String> = nodes.filterValues { it is EffectAction }.keys

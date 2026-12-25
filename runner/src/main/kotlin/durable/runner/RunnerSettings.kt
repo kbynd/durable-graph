@@ -21,7 +21,7 @@ import org.bsc.langgraph4j.state.AgentState
  * A [Runner] reads the settings once, when it is made: changing this object afterwards does not
  * change a runner that exists, and one object may be used for several runners.
  */
-public class RunnerSettings<S : AgentState> {
+public open class RunnerSettings<S : AgentState> {
     /** Names this runner on the runs it holds ([durable.RunInfo.owner]). Null, the default, picks a random one. */
     public var owner: String? = null
 

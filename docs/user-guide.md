@@ -19,6 +19,7 @@ includeBuild("../durable-graph") {
         substitute(module("durable:store-postgres")).using(project(":store-postgres"))
         substitute(module("durable:checkpoint-saver")).using(project(":checkpoint-saver"))
         substitute(module("durable:runner")).using(project(":runner"))
+        substitute(module("durable:runner-postgres")).using(project(":runner-postgres"))
         substitute(module("durable:adk-session")).using(project(":adk-session"))
         substitute(module("durable:otel")).using(project(":otel"))
     }
@@ -36,6 +37,8 @@ dependencies {
     implementation("org.postgresql:postgresql:42.7.15")
     // Several workers.
     implementation("durable:runner")
+    // The four above, set up in one call.
+    implementation("durable:runner-postgres")
     // Conversation context.
     implementation("durable:adk-session")
     // Metrics and spans to OpenTelemetry.
@@ -46,6 +49,8 @@ dependencies {
 Take only the modules you need. Each brings the library it extends. Use Kotlin 2.2 or newer.
 
 ## Quickstart
+
+This is the trace on its own. For durable runs on Postgres, start with the [README's quickstart](../README.md#quickstart).
 
 Two changes add a trace to a graph:
 
@@ -325,6 +330,30 @@ Resume took 7 to 11 ms against 19, and a save about 1 ms against 4.6, because le
 
 A `Runner` claims the runs that need a worker, resumes each from its checkpoint, and keeps a lease on it while the graph runs. Start as many as you like, in any number of processes, on the same database.
 
+On Postgres, `postgresRunner` (module `runner-postgres`) sets one up:
+
+```kotlin
+val runner = postgresRunner(dataSource, serializer) { saver -> refundGraph(saver) }
+runner.start()
+
+runner.submit("order-42", mapOf("orderId" to 42))                 // from any process
+val state = runner.await("order-42", Duration.ofMinutes(1))       // from any process
+```
+
+The block returns the graph **before** `compile`; it is given the saver, for [destructive nodes](#destructive-nodes). `postgresRunner` creates the tables, adds the trace channel to the schema if it is missing, calls `addTracing()` and compiles. A graph with hooks or mappers must have the trace channel in its schema already. Compiled subgraphs need the longer way below.
+
+Its settings are a `PostgresRunnerSettings`: every [runner setting](#settings), and these.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `interruptBefore`, `interruptAfter` | none | The nodes a run pauses before or after |
+| `queue` | the unnamed one | The graph's queue. Two graphs in one database need a queue each |
+| `migrate` | true | Whether to create or upgrade the tables. Turn it off if the database user may not |
+| `allowedStateClasses` | none | Classes of your own that the state holds |
+| `snapshotEvery` | 0 | How often a checkpoint is stored whole; 0 is always |
+
+### The same, part by part
+
 ```kotlin
 val store = PostgresHistoryStore(dataSource).apply { migrate() }
 val queue = PostgresRunQueue(dataSource)              // one queue for each graph: PostgresRunQueue(dataSource, "chats")
@@ -341,6 +370,8 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 - **One saver per runner**, and the graph compiled with it. Runners on a queue may run [different versions of a graph](#changing-a-graph).
 - **One queue for each graph.** A runner claims any new run in its queue, so two graphs in one database need queues of different names. Run ids, conversations and erasure are shared: one `Cleanup` and one `Archiver`, with either queue, look after all of them. Before you use a second queue, upgrade every process: an older version claims from all of them.
 - **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
+- **Wait for a run** with `await(runId, timeout)`, from any process. It returns the final state as saved. It throws `RunNotCompleted`, with the error text, if the run failed or was cancelled, and `TimeoutException` if it is not done in time. A paused run is waited for like any other, and the timeout's message says that it is paused.
+- **A graph with a [destructive node](#destructive-nodes) that is not traced** is refused when the runner is made, not when a run reaches the node.
 - **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
 
 ### Settings

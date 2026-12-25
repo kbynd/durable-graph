@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Kotlin library that adds a causal trace, a durable event log and ADK context to **LangGraph4j** graphs.
 
-Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `agent-tools`, `adk-session`, `graph-context`, `managed-context`, `testkit`, and `spikes/`.
+Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `runner-postgres`, `agent-tools`, `adk-session`, `graph-context`, `managed-context`, `testkit`, and `spikes/`.
 
 - Design note: https://claude.ai/artifact/BJWZ5nY8QZBQc2otK5Vkz5
 - Feature list and implementation plan (step numbers below refer to it): https://claude.ai/artifact/CWFX8ivfa3L6RSXAzuSsgG
@@ -41,6 +41,7 @@ No linter is configured.
 - Deletion (core): `ConversationRegistry` says whose each log is (`PostgresConversationRegistry`), `ErasableStore` erases, `Cleanup` applies `Retention`.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
 - `runner`: `Runner(graph, saver, store, queue, settings)`: everything optional is a property of `RunnerSettings`, read once at construction (there is no block constructor: inside a block a name that is also a setting would silently mean the setting; set fields on the named object; add a setting there, never a constructor parameter: that keeps the constructor stable; `owner` and `handBackDelay` are nullable so a shared settings object does not share a random owner). `Runner` leases runs from a `RunQueue` (`InMemoryRunQueue`; `PostgresRunQueue`; contract in `testkit`), claims the log through `saver.claim`, and resumes. The queue is mutable scheduling state; checkpoints stay in the log.
+- `runner-postgres`: `postgresRunner(db, serializer, settings) { saver -> graph }` builds the store, queue, saver, traced and compiled graph and `Runner`. Its settings are properties of `PostgresRunnerSettings`, which extends `RunnerSettings`; it only wires, so new behaviour belongs in the modules below it. `withTraceChannel` (trace module, in LangGraph4j's package) copies a graph whose schema lacks the channel, and a test fails if LangGraph4j gives graphs a field it does not know.
 - `spikes/` are superseded by these modules; their READMEs record how LangGraph4j and ADK behave. `spikes/postgres-saver` compares LangGraph4j's own Postgres savers with ours: its tests print results and assert nothing about theirs.
 
 ### Invariants
@@ -106,6 +107,7 @@ No linter is configured.
 - Phase 2 and steps 4.1, 4.2 done, except that no load target exists for 2.6. Resume reads event heads and decodes only the state it uses; it still grows with the number of events.
 - Phase 3 is done, with 3.6 as hand-back rather than refusal. Signals (3.5) are `Runner.signal`; early signals are refused, not stored. The chaos test (3.7) is `ChaosTest`, `FullChaosTest`, `RandomKillTest` and `KilledAgentTest` in `runner`; a compiled subgraph cannot be traced, so it runs as its own variant.
 - Deleting user data is built (erase and cleanup). Open: whether erased data must leave backups at once, and whether any records must survive a request.
+- `examples/quickstart` is the program the README starts with: `QuickstartTest` fails unless the README shows it exactly, and kills it mid-payment.
 - `examples/refund-desk` is a worked example whose tests tell the README's story, with a real worker process killed mid-payment. Keep the README and the tests in step.
 - `examples/trip-planner` is a second one, for a conversation: each customer turn is a pause answered by a signal, a model reads and rules decide, several chosen plans are booked in a loop, and a payment that timed out is left to a person. Same rule for its README and tests.
 - `nodeRetry` keys are resolved to the id a checkpoint saves: a parallel branch to its group (`parallelGroups()` in `NodeLookup.kt`), refusing different policies in one group. Listeners get what the node threw (`Runner.thrown`), not LangGraph4j's or the trace's wrappers; `nodeFailed` names the node. The retry policy is still given the innermost cause.

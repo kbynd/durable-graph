@@ -66,9 +66,17 @@ public final class durable/runner/RetryPolicy$Companion {
 	public final fun getNONE ()Ldurable/runner/RetryPolicy;
 }
 
+public final class durable/runner/RunNotCompleted : java/lang/RuntimeException {
+	public fun <init> (Ljava/lang/String;Ldurable/RunStatus;Ljava/lang/String;)V
+	public final fun getError ()Ljava/lang/String;
+	public final fun getRunId ()Ljava/lang/String;
+	public final fun getStatus ()Ldurable/RunStatus;
+}
+
 public final class durable/runner/Runner : java/lang/AutoCloseable {
 	public fun <init> (Lorg/bsc/langgraph4j/CompiledGraph;Ldurable/saver/EventLogCheckpointSaver;Ldurable/HistoryStore;Ldurable/RunQueue;Ldurable/runner/RunnerSettings;)V
 	public synthetic fun <init> (Lorg/bsc/langgraph4j/CompiledGraph;Ldurable/saver/EventLogCheckpointSaver;Ldurable/HistoryStore;Ldurable/RunQueue;Ldurable/runner/RunnerSettings;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun await (Ljava/lang/String;Ljava/time/Duration;)Lorg/bsc/langgraph4j/state/AgentState;
 	public final fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
 	public static synthetic fun cancel$default (Ldurable/runner/Runner;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 	public fun close ()V
@@ -114,7 +122,7 @@ public final class durable/runner/RunnerListener$DefaultImpls {
 	public static fun retrying (Ldurable/runner/RunnerListener;Ljava/lang/String;Ljava/time/Duration;Ljava/lang/Throwable;)V
 }
 
-public final class durable/runner/RunnerSettings {
+public class durable/runner/RunnerSettings {
 	public fun <init> ()V
 	public final fun getClock ()Ljava/time/Clock;
 	public final fun getConcurrency ()I
