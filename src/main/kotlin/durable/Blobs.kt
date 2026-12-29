@@ -45,7 +45,7 @@ public interface BlobStore {
 }
 
 /** For tests and single-process use. */
-public class InMemoryBlobStore(private val clock: () -> Long = System::currentTimeMillis) : BlobStore {
+public class InMemoryBlobStore @JvmOverloads constructor(private val clock: () -> Long = System::currentTimeMillis) : BlobStore {
     private class Blob(val bytes: ByteArray, val modifiedMillis: Long)
 
     private val blobs = ConcurrentHashMap<String, Blob>()
@@ -63,6 +63,8 @@ public class InMemoryBlobStore(private val clock: () -> Long = System::currentTi
     override fun list(prefix: String): List<BlobInfo> =
         blobs.entries.filter { it.key.startsWith(prefix) }.map { BlobInfo(it.key, it.value.modifiedMillis) }
 }
+
+private const val TEMPORARY = ".tmp"
 
 /**
  * Keeps each blob as a file under [directory], which every process that shares
@@ -121,9 +123,5 @@ public class FileBlobStore(directory: Path) : BlobStore {
                 .filter { it.key.startsWith(prefix) }
                 .collect(Collectors.toList())
         }
-    }
-
-    private companion object {
-        const val TEMPORARY = ".tmp"
     }
 }

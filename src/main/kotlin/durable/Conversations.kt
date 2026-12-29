@@ -12,8 +12,8 @@ public data class Subject(val kind: SubjectKind, val id: String) {
     }
 
     public companion object {
-        public fun known(id: String): Subject = Subject(SubjectKind.KNOWN, id)
-        public fun anonymous(id: String): Subject = Subject(SubjectKind.ANONYMOUS, id)
+        @JvmStatic public fun known(id: String): Subject = Subject(SubjectKind.KNOWN, id)
+        @JvmStatic public fun anonymous(id: String): Subject = Subject(SubjectKind.ANONYMOUS, id)
     }
 }
 
@@ -22,7 +22,7 @@ public data class Subject(val kind: SubjectKind, val id: String) {
  * the subject's conversations, such as an ADK user's state. [lastActiveAt] is
  * when it was last known to be in use: the log itself may have newer events.
  */
-public class Conversation(
+public class Conversation @JvmOverloads constructor(
     public val logId: String,
     public val subject: Subject,
     public val startedAt: Instant,

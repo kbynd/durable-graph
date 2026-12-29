@@ -32,6 +32,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentMap
 import java.util.concurrent.ThreadLocalRandom
 
+private const val UPDATE_ATTEMPTS = 50
+
 /**
  * An ADK session service whose only storage is the append-only event log, with
  * one log per session and one for each app's and each user's shared state. ADK
@@ -61,7 +63,7 @@ import java.util.concurrent.ThreadLocalRandom
  * a known subject with the user id, unless you say otherwise. An application's
  * shared state belongs to nobody and is never erased: keep personal data out of it.
  */
-public class LogSessionService(
+public class LogSessionService @JvmOverloads constructor(
     private val store: HistoryStore,
     private val conversations: ConversationRegistry? = null,
     private val clock: Clock = Clock.systemUTC(),
@@ -340,6 +342,5 @@ public class LogSessionService(
     private companion object {
         val REMOVED_MARKER: String = ObjectMapper().convertValue(State.REMOVED, String::class.java)
         val PREFIXES = listOf(State.APP_PREFIX, State.USER_PREFIX, State.TEMP_PREFIX)
-        const val UPDATE_ATTEMPTS = 50
     }
 }

@@ -36,6 +36,9 @@ public enum class ArchiveOutcome {
     CHANGED,
 }
 
+private const val ARCHIVE_MAGIC = "arch1\n"
+private const val SUBGRAPH_MARK = "_subgraph_"
+
 /** How a log's events are kept in the archive: gzip of a plain binary form, in one blob. */
 internal object ArchiveCodec {
     private const val FORMAT = 1
@@ -125,7 +128,7 @@ public class ArchiveCorruptException(public val key: String) : RuntimeException(
  * Put this under [BlobOffloadingStore], not over it, so that the archive holds the references and
  * not the payloads. Every process that reads the log must read it through this store.
  */
-public class ArchivingStore<S>(
+public class ArchivingStore<S> @JvmOverloads constructor(
     private val log: S,
     private val blobs: BlobStore,
     /** How many archived logs are kept decoded in memory. */
@@ -137,7 +140,7 @@ public class ArchivingStore<S>(
     }
 
     private class Marker(val key: String, val sha256: String, val nextSeq: Long) {
-        fun text() = "$MAGIC$key\n$sha256\n$nextSeq"
+        fun text() = "$ARCHIVE_MAGIC$key\n$sha256\n$nextSeq"
     }
 
     private val cache = object : LinkedHashMap<String, List<WorkflowEvent>>(16, 0.75f, true) {
@@ -149,7 +152,7 @@ public class ArchivingStore<S>(
     private fun markerOf(event: WorkflowEvent): Marker? {
         if (event.kind != Kind.ARCHIVED) return null
         val fields = checkNotNull(event.payload) { "run ${event.runId} has an archive marker with nothing in it" }
-            .removePrefix(MAGIC).split('\n')
+            .removePrefix(ARCHIVE_MAGIC).split('\n')
         check(fields.size == 3) { "run ${event.runId} has a marker this version cannot read" }
         return Marker(fields[0], fields[1], fields[2].toLong())
     }
@@ -220,6 +223,7 @@ public class ArchivingStore<S>(
      * Moves [logId]'s events to the archive. Not its subgraphs': see [archiveRun]. With
      * [ifNextSeq], does nothing unless the log is still at that position.
      */
+    @JvmOverloads
     public fun archive(logId: String, ifNextSeq: Long? = null): ArchiveOutcome {
         val position = log.nextSeq(logId)
         if (position == 0L) return ArchiveOutcome.EMPTY
@@ -246,6 +250,7 @@ public class ArchivingStore<S>(
      * Archives [runId] and its subgraphs' logs, the run's own last, so that a run cut short
      * is still found by its own log. Returns the outcome for the run's own log.
      */
+    @JvmOverloads
     public fun archiveRun(runId: String, ifNextSeq: Long? = null): ArchiveOutcome {
         log.runIds(runId + SUBGRAPH_MARK).forEach { archive(it) }
         return archive(runId, ifNextSeq)
@@ -263,9 +268,6 @@ public class ArchivingStore<S>(
     }
 
     private companion object {
-        const val MAGIC = "arch1\n"
-        const val SUBGRAPH_MARK = "_subgraph_"
-
         fun sha256(bytes: ByteArray) =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 

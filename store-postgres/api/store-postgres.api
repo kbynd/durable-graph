@@ -15,7 +15,9 @@ public final class durable/postgres/PostgresConversationRegistry : durable/Conve
 }
 
 public final class durable/postgres/PostgresHistoryStore : durable/ArchivableStore, durable/HeadReading, durable/RunCatalog {
-	public static final field LOCKS I
+	public fun <init> (Ljavax/sql/DataSource;)V
+	public fun <init> (Ljavax/sql/DataSource;Ldurable/Telemetry;)V
+	public fun <init> (Ljavax/sql/DataSource;Lkotlin/jvm/functions/Function0;)V
 	public fun <init> (Ljavax/sql/DataSource;Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;)V
 	public synthetic fun <init> (Ljavax/sql/DataSource;Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun append (Ljava/lang/String;JLjava/util/List;)J
@@ -30,7 +32,6 @@ public final class durable/postgres/PostgresHistoryStore : durable/ArchivableSto
 }
 
 public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
-	public static final field HELD Ljava/lang/String;
 	public fun <init> (Ljavax/sql/DataSource;)V
 	public fun <init> (Ljavax/sql/DataSource;Ljava/lang/String;)V
 	public fun backlog ()Ldurable/Backlog;

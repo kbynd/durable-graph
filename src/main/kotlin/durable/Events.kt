@@ -54,7 +54,7 @@ public enum class Kind {
 }
 
 /** What a caller appends. The store assigns `seq` and the timestamp. */
-public data class NewEvent(
+public data class NewEvent @JvmOverloads constructor(
     val kind: Kind,
     val node: String? = null,
     /** Seqs of the events this one causally follows (the adjacency list). */

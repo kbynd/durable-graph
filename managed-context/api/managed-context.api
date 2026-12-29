@@ -1,4 +1,5 @@
 public final class durable/managed/ManagedContext {
+	public fun <init> (Ldurable/adk/LogSessionService;Lcom/google/adk/summarizer/EventCompactor;Ljava/lang/String;Ljava/lang/String;)V
 	public fun <init> (Ldurable/adk/LogSessionService;Lcom/google/adk/summarizer/EventCompactor;Ljava/lang/String;Ljava/lang/String;Ldurable/managed/ManagedContextSettings;)V
 	public synthetic fun <init> (Ldurable/adk/LogSessionService;Lcom/google/adk/summarizer/EventCompactor;Ljava/lang/String;Ljava/lang/String;Ldurable/managed/ManagedContextSettings;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
@@ -22,6 +23,7 @@ public final class durable/managed/ManagedContextSettings {
 
 public final class durable/managed/MessagesKt {
 	public static final fun customerMessage (Ljava/lang/String;Ljava/lang/String;)Ldev/langchain4j/data/message/UserMessage;
+	public static final fun customerMessage (Ljava/lang/String;Ljava/lang/String;Ljava/time/Instant;)Ldev/langchain4j/data/message/UserMessage;
 	public static final fun customerMessage (Ljava/lang/String;Ljava/lang/String;Ljava/time/Instant;I)Ldev/langchain4j/data/message/UserMessage;
 	public static synthetic fun customerMessage$default (Ljava/lang/String;Ljava/lang/String;Ljava/time/Instant;IILjava/lang/Object;)Ldev/langchain4j/data/message/UserMessage;
 	public static final fun messageId (Ldev/langchain4j/data/message/ChatMessage;)Ljava/lang/String;

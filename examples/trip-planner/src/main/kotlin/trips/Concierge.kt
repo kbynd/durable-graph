@@ -22,7 +22,6 @@ import durable.adk.LogSessionService
 import durable.RunStatus
 import durable.trace.TraceSteps
 import durable.trace.langgraph4j.trace
-import org.bsc.langgraph4j.RunnableConfig
 import org.bsc.langgraph4j.state.AgentState
 import java.time.Clock
 import java.time.Duration
@@ -162,12 +161,7 @@ class Concierge(
     fun status(customer: String, trip: Int = 1): RunInfo? = runner.status(conversationOf(customer, trip))
 
     /** The state a conversation was last saved with, finished or not. */
-    fun state(customer: String, trip: Int = 1): AgentState? {
-        val config = RunnableConfig.builder().threadId(conversationOf(customer, trip)).build()
-        val live = saver.get(config).orElse(null)
-        if (live != null) return AgentState(live.state)
-        return saver.tag(config, null).map { AgentState(it.checkpoints().first().state) }.orElse(null)
-    }
+    fun state(customer: String, trip: Int = 1): AgentState? = runner.state(conversationOf(customer, trip))
 
     /** One line for a person. */
     fun describe(customer: String, trip: Int = 1): String {

@@ -30,6 +30,17 @@ public sealed interface EffectRetry {
      * only when running the node again is as safe as running any other.
      */
     public object SameAsGlobal : EffectRetry
+
+    public companion object {
+        /** Java-friendly alias for [Never]. */
+        @JvmField public val NEVER: EffectRetry = Never
+
+        /** Java-friendly alias for [SameAsGlobal]. */
+        @JvmField public val SAME_AS_GLOBAL: EffectRetry = SameAsGlobal
+
+        /** Java-friendly factory for [With]. */
+        @JvmStatic public fun with(policy: RetryPolicy): EffectRetry = With(policy)
+    }
 }
 
 /** What to do with a node that was started and never recorded as finished or not. */
@@ -76,7 +87,7 @@ public class Effect(
  * counted as never started and [Effect.retry] applies. Any other exception leaves
  * the outcome unknown.
  */
-public class EffectNotPerformed(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+public class EffectNotPerformed @JvmOverloads constructor(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 
 /** What an effect node threw, with the [effect] that says whether the run is tried again. */
 public class EffectFailure(public val node: String, public val effect: Effect, cause: Throwable) :
@@ -94,6 +105,14 @@ public sealed interface EffectResolution {
 
     /** It happened. The run goes on as if the node returned [update], without calling it. */
     public class Done(public val update: Map<String, Any>) : EffectResolution
+
+    public companion object {
+        /** Java-friendly alias for [NotDone]. */
+        @JvmField public val NOT_DONE: EffectResolution = NotDone
+
+        /** Java-friendly factory for [Done]. */
+        @JvmStatic public fun done(update: Map<String, Any>): EffectResolution = Done(update)
+    }
 }
 
 /** What [effect] returns. Tracing wraps it, so a compiled node that is still one is not traced. */

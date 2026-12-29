@@ -1,6 +1,11 @@
+public abstract interface class durable/runner/postgres/GraphFactory {
+	public abstract fun build (Ldurable/saver/EventLogCheckpointSaver;)Lorg/bsc/langgraph4j/StateGraph;
+}
+
 public final class durable/runner/postgres/PostgresRunnerKt {
-	public static final fun postgresRunner (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Lkotlin/jvm/functions/Function1;)Ldurable/runner/Runner;
-	public static synthetic fun postgresRunner$default (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Ldurable/runner/Runner;
+	public static final fun postgresRunner (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/GraphFactory;)Ldurable/runner/Runner;
+	public static final fun postgresRunner (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Ldurable/runner/postgres/GraphFactory;)Ldurable/runner/Runner;
+	public static synthetic fun postgresRunner$default (Ljavax/sql/DataSource;Lorg/bsc/langgraph4j/serializer/StateSerializer;Ldurable/runner/postgres/PostgresRunnerSettings;Ldurable/runner/postgres/GraphFactory;ILjava/lang/Object;)Ldurable/runner/Runner;
 }
 
 public final class durable/runner/postgres/PostgresRunnerSettings : durable/runner/RunnerSettings {

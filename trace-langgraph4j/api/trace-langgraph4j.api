@@ -7,6 +7,7 @@ public final class durable/trace/langgraph4j/TracedNodesKt {
 	public static final field TRACE_CAP I
 	public static final field TRACE_KEY Ljava/lang/String;
 	public static final fun trace (Lorg/bsc/langgraph4j/state/AgentState;)Ljava/util/List;
+	public static final fun traceChannel ()Lorg/bsc/langgraph4j/state/Channel;
 	public static final fun traceChannel (I)Lorg/bsc/langgraph4j/state/Channel;
 	public static synthetic fun traceChannel$default (IILjava/lang/Object;)Lorg/bsc/langgraph4j/state/Channel;
 	public static final fun traced (Ljava/lang/String;Ldurable/GraphDef;Lkotlin/jvm/functions/Function1;)Lorg/bsc/langgraph4j/action/AsyncNodeAction;
@@ -17,10 +18,10 @@ public final class durable/trace/langgraph4j/TracedNodesKt {
 
 public final class durable/trace/langgraph4j/TracedState : org/bsc/langgraph4j/state/AgentState {
 	public static final field Companion Ldurable/trace/langgraph4j/TracedState$Companion;
+	public static final field SCHEMA Ljava/util/Map;
 	public fun <init> (Ljava/util/Map;)V
 }
 
 public final class durable/trace/langgraph4j/TracedState$Companion {
-	public final fun getSCHEMA ()Ljava/util/Map;
 }
 

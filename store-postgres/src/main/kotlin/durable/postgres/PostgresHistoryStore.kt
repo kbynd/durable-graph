@@ -20,6 +20,9 @@ import java.sql.ResultSet
 import java.sql.SQLException
 import javax.sql.DataSource
 
+/** The first key of the advisory locks on logs; the second is a hash of the run. */
+private const val LOCKS = 726_611
+
 /**
  * Postgres-backed [HistoryStore]. Needs only a [DataSource]; the JDBC driver is
  * the caller's dependency. Concurrency control is the (run_id, seq) primary key:
@@ -27,11 +30,13 @@ import javax.sql.DataSource
  *
  * Call [migrate] before first use.
  */
-public class PostgresHistoryStore(
+public class PostgresHistoryStore @JvmOverloads constructor(
     private val ds: DataSource,
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : ArchivableStore, RunCatalog, HeadReading {
+    /** For Java callers supplying [telemetry] with the system clock. */
+    public constructor(ds: DataSource, telemetry: Telemetry) : this(ds, System::currentTimeMillis, telemetry)
 
     /** Creates or upgrades the tables. Safe to call at every start. */
     public fun migrate() {
@@ -69,8 +74,10 @@ public class PostgresHistoryStore(
         try {
             ds.connection.use { c ->
                 c.transaction {
-                    // Shared among appends, and exclusive to an erasure of the same run: so the
-                    // check below cannot miss one that is going on.
+                    // Shared among appends, and exclusive to an erasure of the same run. Must stay a
+                    // separate statement from writablePosition: under READ COMMITTED, Postgres takes a
+                    // query's MVCC snapshot before evaluating its functions, so combining them would let
+                    // an append that waited on an erasure miss the tombstone it just committed.
                     lock(c, runId, shared = true)
                     val actual = writablePosition(c, runId)
                     if (actual != expectedNextSeq) {
@@ -233,10 +240,5 @@ public class PostgresHistoryStore(
             schemaVersion = schemaVersion,
             tsMillis = rs.getLong("ts_millis"),
         )
-    }
-
-    private companion object {
-        /** The first key of the advisory locks on logs; the second is a hash of the run. */
-        const val LOCKS = 726_611
     }
 }

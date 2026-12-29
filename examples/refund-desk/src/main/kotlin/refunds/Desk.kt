@@ -36,7 +36,6 @@ import durable.saver.EventLogCheckpointSaver
 import durable.saver.Timer
 import durable.trace.TraceSteps
 import durable.trace.langgraph4j.trace
-import org.bsc.langgraph4j.RunnableConfig
 import org.bsc.langgraph4j.agentexecutor.AgentExecutor
 import org.bsc.langgraph4j.state.AgentState
 import java.time.Duration
@@ -186,8 +185,7 @@ class Desk(
         return chatState(run)?.finalResponse()?.orElse(null)
     }
 
-    internal fun chatState(run: String): AgentExecutor.State? =
-        chatSaver.tag(RunnableConfig.builder().threadId(run).build(), null).map { AgentExecutor.State(it.checkpoints().first().state) }.orElse(null)
+    internal fun chatState(run: String): AgentExecutor.State? = chats.state(run)
 
     /** Whether a voucher was given, when a worker died before it could say. The chat then goes on. */
     fun resolveVoucher(customer: String, given: Boolean): Boolean {
@@ -289,12 +287,7 @@ class Desk(
     }
 
     /** The state a case was last saved with, finished or not. */
-    fun state(orderId: String): AgentState? {
-        val config = RunnableConfig.builder().threadId(caseOf(orderId)).build()
-        val live = saver.get(config).orElse(null)
-        if (live != null) return AgentState(live.state)
-        return saver.tag(config, null).map { AgentState(it.checkpoints().first().state) }.orElse(null)
-    }
+    fun state(orderId: String): AgentState? = runner.state(caseOf(orderId))
 
     /** One line for a person. */
     fun describe(orderId: String): String {

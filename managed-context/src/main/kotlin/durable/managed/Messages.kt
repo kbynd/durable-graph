@@ -42,6 +42,7 @@ public fun customerMessage(text: String, id: String): UserMessage {
  * received it: a message delivered again arrives later, and would be taken for another. Use
  * [sequence] to tell apart messages stamped with the same millisecond.
  */
+@JvmOverloads
 public fun customerMessage(text: String, conversation: String, sentAt: Instant, sequence: Int = 0): UserMessage =
     customerMessage(text, "$conversation@${sentAt.toEpochMilli()}" + if (sequence == 0) "" else ".$sequence")
 

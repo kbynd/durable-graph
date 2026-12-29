@@ -105,7 +105,7 @@ public class ManagedContextSettings {
  *
  * [customerKey] is the key of the graph's state that holds the ADK user id.
  */
-public class ManagedContext(
+public class ManagedContext @JvmOverloads constructor(
     private val sessions: LogSessionService,
     private val compactor: EventCompactor,
     private val appName: String,

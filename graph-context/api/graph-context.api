@@ -1,6 +1,7 @@
 public final class durable/context/UserContextKt {
 	public static final field USER_CONTEXT_KEY Ljava/lang/String;
 	public static final fun loadUserContext (Ldurable/adk/LogSessionService;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;
+	public static final fun loadUserContext (Ldurable/adk/LogSessionService;Ljava/lang/String;Lkotlin/jvm/functions/Function2;)Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;
 	public static synthetic fun loadUserContext$default (Ldurable/adk/LogSessionService;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;
 	public static final fun saveUserContext (Ldurable/adk/LogSessionService;Ljava/lang/String;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;)Lorg/bsc/langgraph4j/action/AsyncNodeActionWithConfig;
 }

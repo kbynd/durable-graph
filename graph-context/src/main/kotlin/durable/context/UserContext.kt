@@ -22,6 +22,7 @@ public const val USER_CONTEXT_KEY: String = "userContext"
  * their subject. Add [key] to the schema only if it needs a reducer other than
  * replacement.
  */
+@JvmOverloads
 public fun <S : AgentState> loadUserContext(
     sessions: LogSessionService,
     appName: String,

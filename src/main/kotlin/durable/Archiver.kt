@@ -8,7 +8,7 @@ import java.time.Instant
  * How long a conversation is quiet before its log is moved to the archive. Null archives none
  * of that kind, which is the default: nothing is archived unless a period is set.
  */
-public class ArchivePolicy(
+public class ArchivePolicy @JvmOverloads constructor(
     public val anonymous: Duration? = null,
     public val known: Duration? = null,
     /** Whether a run paused until someone wakes it may be archived. It could then never be woken. */
@@ -73,7 +73,7 @@ public class ArchiveReport(
  * Archive before the retention period of [Cleanup] ends, not after: erasing an archived
  * conversation erases its archive too.
  */
-public class Archiver(
+public class Archiver @JvmOverloads constructor(
     private val store: ArchivingStore<*>,
     private val conversations: ConversationRegistry,
     private val queue: RunQueue? = null,
@@ -85,6 +85,7 @@ public class Archiver(
     private val recheck: Duration = Duration.ofHours(1),
 ) {
     /** Deals with up to [limit] conversations that have been quiet for the policy's period. */
+    @JvmOverloads
     public fun run(limit: Int = 1_000): ArchiveReport {
         require(limit > 0) { "limit must be positive" }
         val now = clock.instant()

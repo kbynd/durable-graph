@@ -30,7 +30,7 @@ public class BlobCorruptException(public val key: String, why: String) : Runtime
  * [threshold] for every process that shares the log, or none of them reads it
  * wrongly but a node may be given a larger payload than it expected.
  */
-public class BlobOffloadingStore<S>(
+public class BlobOffloadingStore<S> @JvmOverloads constructor(
     private val log: S,
     private val blobs: BlobStore,
     /** Payloads at least this long, in characters, are offloaded. At least [MIN_THRESHOLD]. */
@@ -38,6 +38,9 @@ public class BlobOffloadingStore<S>(
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : ErasableStore, RunCatalog, HeadReading where S : ErasableStore, S : RunCatalog {
+    /** For Java callers supplying [telemetry] with the system clock. */
+    public constructor(log: S, blobs: BlobStore, threshold: Int, telemetry: Telemetry) :
+        this(log, blobs, threshold, System::currentTimeMillis, telemetry)
     init {
         require(threshold >= MIN_THRESHOLD) {
             "threshold $threshold is too small: a reference holds $HEAD characters of the payload, so it must be at least $MIN_THRESHOLD"

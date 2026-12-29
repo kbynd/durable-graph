@@ -331,6 +331,27 @@ class TimerAndRetryTest {
         assertFailsWith<IllegalArgumentException> { RetryPolicy.exponential(0, SECOND) }
     }
 
+    @Test
+    fun `the exponential policy supports random jitter within the cap`() {
+        val cause = Exception()
+        val policy = RetryPolicy.exponential(10, Duration.ofSeconds(10), max = Duration.ofSeconds(20), jitter = 0.5)
+        val samples = (1..40).map { policy.delayAfter(2, null, cause)!!.toMillis() }
+        assertTrue(samples.all { it in 10_000L..20_000L }, "delays outside [10s, 20s]: $samples")
+        assertTrue(samples.distinct().size > 1, "expected jittered delays to vary: $samples")
+
+        val full = RetryPolicy.exponential(10, Duration.ofSeconds(10), jitter = 1.0)
+        val fullSamples = (1..40).map { full.delayAfter(1, null, cause)!!.toMillis() }
+        assertTrue(fullSamples.all { it in 0L..10_000L }, "full jitter outside [0, 10s]: $fullSamples")
+
+        // Zero initial delay never produces NaN even on very late attempts.
+        val zero = RetryPolicy.exponential(10_000, Duration.ZERO, jitter = 0.5)
+        assertEquals(Duration.ZERO, zero.delayAfter(9_999, null, cause))
+
+        for (bad in listOf(-0.01, 1.01, Double.NaN)) {
+            assertFailsWith<IllegalArgumentException>("$bad") { RetryPolicy.exponential(3, SECOND, jitter = bad) }
+        }
+    }
+
     private fun tomorrow(update: Map<String, Any> = emptyMap()) =
         TimerPolicy<AgentState> { _, _ -> Timer(clock.instant() + DAY, update) }
 

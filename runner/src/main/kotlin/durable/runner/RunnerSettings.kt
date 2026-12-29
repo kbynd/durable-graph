@@ -4,6 +4,7 @@ import durable.ConversationRegistry
 import durable.Telemetry
 import java.time.Clock
 import java.time.Duration
+import java.util.function.Consumer
 import org.bsc.langgraph4j.RunnableConfig
 import org.bsc.langgraph4j.state.AgentState
 
@@ -42,6 +43,11 @@ public open class RunnerSettings<S : AgentState> {
 
     /** Adds to the config each run executes with, such as a parallel node's executor. The thread id is the run id. */
     public var configure: (RunnableConfig.Builder) -> Unit = {}
+
+    /** Java-friendly setter for [configure], accepting a [Consumer] without returning `Unit`. */
+    public fun configureWith(configure: Consumer<RunnableConfig.Builder>) {
+        this.configure = { configure.accept(it) }
+    }
 
     /** How long a run this graph cannot go on with is kept from being claimed again. Null, the default, is the [lease]. */
     public var handBackDelay: Duration? = null

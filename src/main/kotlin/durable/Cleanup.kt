@@ -9,7 +9,7 @@ import java.time.Instant
  * which is the default: nothing is erased by age unless a period is set. A period
  * applies to conversations that were recorded before it was set, too.
  */
-public class Retention(
+public class Retention @JvmOverloads constructor(
     public val anonymous: Duration? = null,
     public val known: Duration? = null,
     /** Whether a run paused until someone wakes it may be erased. */
@@ -95,7 +95,7 @@ public fun interface ErasureListener {
  * application keeps elsewhere, give an [ErasureListener]. Backups, application logs, and
  * what you do not delete there are not reached.
  */
-public class Cleanup(
+public class Cleanup @JvmOverloads constructor(
     private val store: ErasableStore,
     private val conversations: ConversationRegistry,
     private val queue: RunQueue? = null,
@@ -108,6 +108,7 @@ public class Cleanup(
     private val listener: ErasureListener = ErasureListener {},
 ) {
     /** Deals with up to [limit] conversations that have been quiet for their retention period. */
+    @JvmOverloads
     public fun run(limit: Int = 1_000): CleanupReport {
         require(limit > 0) { "limit must be positive" }
         val now = clock.instant()

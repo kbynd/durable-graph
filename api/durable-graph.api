@@ -24,6 +24,8 @@ public final class durable/ArchiveOutcome : java/lang/Enum {
 
 public final class durable/ArchivePolicy {
 	public fun <init> ()V
+	public fun <init> (Ljava/time/Duration;)V
+	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;)V
 	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;Z)V
 	public synthetic fun <init> (Ljava/time/Duration;Ljava/time/Duration;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
@@ -49,20 +51,28 @@ public final class durable/ArchiveReport {
 }
 
 public final class durable/Archiver {
+	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;)V
+	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;)V
+	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/ArchivePolicy;)V
+	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/ArchivePolicy;Ljava/time/Clock;)V
+	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/ArchivePolicy;Ljava/time/Clock;Ljava/time/Duration;)V
 	public fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/ArchivePolicy;Ljava/time/Clock;Ljava/time/Duration;Ljava/time/Duration;)V
 	public synthetic fun <init> (Ldurable/ArchivingStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/ArchivePolicy;Ljava/time/Clock;Ljava/time/Duration;Ljava/time/Duration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun run ()Ldurable/ArchiveReport;
 	public final fun run (I)Ldurable/ArchiveReport;
 	public static synthetic fun run$default (Ldurable/Archiver;IILjava/lang/Object;)Ldurable/ArchiveReport;
 }
 
 public final class durable/ArchivingStore : durable/ErasableStore, durable/HeadReading, durable/RunCatalog {
-	public static final field MAGIC Ljava/lang/String;
-	public static final field SUBGRAPH_MARK Ljava/lang/String;
+	public fun <init> (Ldurable/ArchivableStore;Ldurable/BlobStore;)V
+	public fun <init> (Ldurable/ArchivableStore;Ldurable/BlobStore;I)V
 	public fun <init> (Ldurable/ArchivableStore;Ldurable/BlobStore;ILdurable/Telemetry;)V
 	public synthetic fun <init> (Ldurable/ArchivableStore;Ldurable/BlobStore;ILdurable/Telemetry;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun append (Ljava/lang/String;JLjava/util/List;)J
+	public final fun archive (Ljava/lang/String;)Ldurable/ArchiveOutcome;
 	public final fun archive (Ljava/lang/String;Ljava/lang/Long;)Ldurable/ArchiveOutcome;
 	public static synthetic fun archive$default (Ldurable/ArchivingStore;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Ldurable/ArchiveOutcome;
+	public final fun archiveRun (Ljava/lang/String;)Ldurable/ArchiveOutcome;
 	public final fun archiveRun (Ljava/lang/String;Ljava/lang/Long;)Ldurable/ArchiveOutcome;
 	public static synthetic fun archiveRun$default (Ldurable/ArchivingStore;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)Ldurable/ArchiveOutcome;
 	public fun erase (Ljava/lang/String;ZLjava/lang/Long;)Z
@@ -104,6 +114,9 @@ public final class durable/BlobMissingException : java/lang/RuntimeException {
 public final class durable/BlobOffloadingStore : durable/ErasableStore, durable/HeadReading, durable/RunCatalog {
 	public static final field Companion Ldurable/BlobOffloadingStore$Companion;
 	public static final field MIN_THRESHOLD I
+	public fun <init> (Ldurable/ErasableStore;Ldurable/BlobStore;I)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/BlobStore;ILdurable/Telemetry;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/BlobStore;ILkotlin/jvm/functions/Function0;)V
 	public fun <init> (Ldurable/ErasableStore;Ldurable/BlobStore;ILkotlin/jvm/functions/Function0;Ldurable/Telemetry;)V
 	public synthetic fun <init> (Ldurable/ErasableStore;Ldurable/BlobStore;ILkotlin/jvm/functions/Function0;Ldurable/Telemetry;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun append (Ljava/lang/String;JLjava/util/List;)J
@@ -127,9 +140,16 @@ public abstract interface class durable/BlobStore {
 }
 
 public final class durable/Cleanup {
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;Ljava/time/Clock;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;Ljava/time/Clock;Ljava/time/Duration;)V
+	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;Ljava/time/Clock;Ljava/time/Duration;Ljava/time/Duration;)V
 	public fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;Ljava/time/Clock;Ljava/time/Duration;Ljava/time/Duration;Ldurable/ErasureListener;)V
 	public synthetic fun <init> (Ldurable/ErasableStore;Ldurable/ConversationRegistry;Ldurable/RunQueue;Ldurable/Retention;Ljava/time/Clock;Ljava/time/Duration;Ljava/time/Duration;Ldurable/ErasureListener;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun erase (Ldurable/Subject;)I
+	public final fun run ()Ldurable/CleanupReport;
 	public final fun run (I)Ldurable/CleanupReport;
 	public static synthetic fun run$default (Ldurable/Cleanup;IILjava/lang/Object;)Ldurable/CleanupReport;
 }
@@ -150,6 +170,8 @@ public class durable/ConcurrencyException : java/lang/RuntimeException {
 }
 
 public final class durable/Conversation {
+	public fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;)V
+	public fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;Z)V
 	public fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;)V
 	public synthetic fun <init> (Ljava/lang/String;Ldurable/Subject;Ljava/time/Instant;Ljava/time/Instant;ZLjava/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
@@ -196,7 +218,6 @@ public abstract interface class durable/ErasureListener {
 }
 
 public final class durable/FileBlobStore : durable/BlobStore {
-	public static final field TEMPORARY Ljava/lang/String;
 	public fun <init> (Ljava/nio/file/Path;)V
 	public fun delete (Ljava/lang/String;)V
 	public fun get (Ljava/lang/String;)[B
@@ -259,6 +280,8 @@ public final class durable/InMemoryConversationRegistry : durable/ConversationRe
 
 public final class durable/InMemoryHistoryStore : durable/ArchivableStore, durable/HeadReading, durable/RunCatalog {
 	public fun <init> ()V
+	public fun <init> (Ldurable/Telemetry;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;)V
 	public fun <init> (Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;)V
 	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Ldurable/Telemetry;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun append (Ljava/lang/String;JLjava/util/List;)J
@@ -322,6 +345,7 @@ public final class durable/Kind : java/lang/Enum {
 }
 
 public final class durable/Lease {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JI)V
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;JIJ)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;JIJILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
@@ -363,10 +387,14 @@ public final class durable/Metric {
 	public static final field RETRIES Ljava/lang/String;
 	public static final field RUNS_FINISHED Ljava/lang/String;
 	public static final field RUN_SPAN Ljava/lang/String;
-	public final fun getUnits ()Ljava/util/Map;
+	public static final field units Ljava/util/Map;
 }
 
 public final class durable/NewEvent {
+	public fun <init> (Ldurable/Kind;)V
+	public fun <init> (Ldurable/Kind;Ljava/lang/String;)V
+	public fun <init> (Ldurable/Kind;Ljava/lang/String;Ljava/util/List;)V
+	public fun <init> (Ldurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)V
 	public fun <init> (Ldurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Z)V
 	public synthetic fun <init> (Ldurable/Kind;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ldurable/Kind;
@@ -388,6 +416,8 @@ public final class durable/NewEvent {
 
 public final class durable/Retention {
 	public fun <init> ()V
+	public fun <init> (Ljava/time/Duration;)V
+	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;)V
 	public fun <init> (Ljava/time/Duration;Ljava/time/Duration;Z)V
 	public synthetic fun <init> (Ljava/time/Duration;Ljava/time/Duration;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
@@ -458,13 +488,13 @@ public final class durable/RunStatus : java/lang/Enum {
 
 public abstract interface class durable/Span {
 	public static final field Companion Ldurable/Span$Companion;
+	public static final field NONE Ldurable/Span;
 	public fun end ()V
 	public fun fail (Ljava/lang/Throwable;)V
 	public fun set (Ljava/lang/String;Ljava/lang/String;)V
 }
 
 public final class durable/Span$Companion {
-	public final fun getNONE ()Ldurable/Span;
 }
 
 public final class durable/Span$DefaultImpls {
@@ -476,6 +506,7 @@ public final class durable/Span$DefaultImpls {
 public final class durable/Subject {
 	public static final field Companion Ldurable/Subject$Companion;
 	public fun <init> (Ldurable/SubjectKind;Ljava/lang/String;)V
+	public static final fun anonymous (Ljava/lang/String;)Ldurable/Subject;
 	public final fun component1 ()Ldurable/SubjectKind;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun copy (Ldurable/SubjectKind;Ljava/lang/String;)Ldurable/Subject;
@@ -484,6 +515,7 @@ public final class durable/Subject {
 	public final fun getId ()Ljava/lang/String;
 	public final fun getKind ()Ldurable/SubjectKind;
 	public fun hashCode ()I
+	public static final fun known (Ljava/lang/String;)Ldurable/Subject;
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -502,6 +534,7 @@ public final class durable/SubjectKind : java/lang/Enum {
 
 public abstract interface class durable/Telemetry {
 	public static final field Companion Ldurable/Telemetry$Companion;
+	public static final field NONE Ldurable/Telemetry;
 	public fun count (Ljava/lang/String;Ljava/util/Map;J)V
 	public static synthetic fun count$default (Ldurable/Telemetry;Ljava/lang/String;Ljava/util/Map;JILjava/lang/Object;)V
 	public fun gauge (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)V
@@ -512,7 +545,6 @@ public abstract interface class durable/Telemetry {
 }
 
 public final class durable/Telemetry$Companion {
-	public final fun getNONE ()Ldurable/Telemetry;
 }
 
 public final class durable/Telemetry$DefaultImpls {
@@ -542,6 +574,9 @@ public final class durable/WorkflowEvent {
 }
 
 public final class durable/trace/TraceStep : java/io/Serializable {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Z)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;)V
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;Z)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;ZLjava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
@@ -565,12 +600,14 @@ public final class durable/trace/TraceStep : java/io/Serializable {
 
 public final class durable/trace/TraceSteps {
 	public static final field INSTANCE Ldurable/trace/TraceSteps;
-	public final fun ancestors (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
-	public final fun cap (Ljava/util/List;I)Ljava/util/List;
-	public final fun idempotencyKey (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
-	public final fun next (Ljava/lang/String;Ljava/util/List;Ljava/util/List;ZLjava/lang/String;)Ldurable/trace/TraceStep;
-	public static synthetic fun next$default (Ldurable/trace/TraceSteps;Ljava/lang/String;Ljava/util/List;Ljava/util/List;ZLjava/lang/String;ILjava/lang/Object;)Ldurable/trace/TraceStep;
-	public final fun render (Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
+	public static final fun ancestors (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
+	public static final fun cap (Ljava/util/List;I)Ljava/util/List;
+	public static final fun idempotencyKey (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+	public static final fun next (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Ldurable/trace/TraceStep;
+	public static final fun next (Ljava/lang/String;Ljava/util/List;Ljava/util/List;Z)Ldurable/trace/TraceStep;
+	public static final fun next (Ljava/lang/String;Ljava/util/List;Ljava/util/List;ZLjava/lang/String;)Ldurable/trace/TraceStep;
+	public static synthetic fun next$default (Ljava/lang/String;Ljava/util/List;Ljava/util/List;ZLjava/lang/String;ILjava/lang/Object;)Ldurable/trace/TraceStep;
+	public static final fun render (Ljava/util/List;Ljava/lang/String;)Ljava/lang/String;
 }
 
 public final class durable/trace/TracedFailure : java/lang/RuntimeException {

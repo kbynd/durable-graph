@@ -17,7 +17,6 @@ import org.bsc.langgraph4j.action.AsyncNodeActionWithConfig
 import org.bsc.langgraph4j.action.InterruptibleAction
 import org.bsc.langgraph4j.action.InterruptionMetadata
 import org.bsc.langgraph4j.action.SubGraphNodeAction
-import org.bsc.langgraph4j.checkpoint.AbstractCheckpointSaver
 import org.bsc.langgraph4j.checkpoint.BaseCheckpointSaver
 import org.bsc.langgraph4j.checkpoint.Checkpoint
 import org.bsc.langgraph4j.serializer.StateSerializer
@@ -31,16 +30,19 @@ import java.time.Instant
 import java.util.Base64
 import java.util.LinkedList
 import java.util.Optional
+import java.util.TreeMap
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * How a compiled subgraph starts: its first node, which must not depend on a
  * condition, and the defaults of any state that only the subgraph declares.
  */
-public class SubgraphStart(public val entry: String, public val defaults: Map<String, Any> = emptyMap())
+public class SubgraphStart @JvmOverloads constructor(public val entry: String, public val defaults: Map<String, Any> = emptyMap())
 
 /** A paused run goes on by itself [at] this time, with [update] applied to its state. */
-public class Timer(public val at: Instant, public val update: Map<String, Any> = emptyMap())
+public class Timer @JvmOverloads constructor(public val at: Instant, public val update: Map<String, Any> = emptyMap())
 
 /**
  * What a new owner finds in a run's log. [finished] means the graph completed
@@ -130,7 +132,7 @@ public class UnresolvedEffect(public val node: String, public val key: String) {
  * checkpoint saver cannot be resumed at all, and compiled subgraphs run as
  * parallel branches are not supported. Flattened subgraphs need nothing.
  */
-public class EventLogCheckpointSaver<S : AgentState>(
+public class EventLogCheckpointSaver<S : AgentState> @JvmOverloads constructor(
     private val store: HistoryStore,
     private val serializer: StateSerializer<S>,
     private val subgraphs: Map<String, SubgraphStart> = emptyMap(),
@@ -167,7 +169,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * is not built on it is used as it is.
      */
     allowedStateClasses: List<String> = emptyList(),
-) : AbstractCheckpointSaver() {
+) : BaseCheckpointSaver {
     init {
         require(snapshotEvery >= 0) { "snapshotEvery cannot be negative" }
     }
@@ -212,12 +214,25 @@ public class EventLogCheckpointSaver<S : AgentState>(
         val depths: MutableMap<String, Int>,
     )
 
-    private val runs = HashMap<String, Run>()
+    private val runs = ConcurrentHashMap<String, Run>()
+    private val subGraphSavers = ConcurrentHashMap<String, TreeMap<String, BaseCheckpointSaver>>()
+    private val locks = FamilyLocks()
+
+    /** The parent run id for a subgraph log, or [runId] itself, so a run and its subgraphs share one lock. */
+    private fun familyOf(runId: String): String {
+        for (nodeId in subgraphs.keys) {
+            val suffix = subgraphRunId("", nodeId)
+            if (runId.endsWith(suffix)) return runId.removeSuffix(suffix)
+        }
+        return runId
+    }
+
+    private fun <T> withRunLock(runId: String, body: () -> T): T = locks.withLock(familyOf(runId), body)
 
     /** Drops what this instance knows about a run, so that its next use reads the log again. */
-    @Synchronized
-    public fun forget(runId: String) {
+    public fun forget(runId: String): Unit = withRunLock(runId) {
         runs.remove(runId)
+        subGraphSavers.remove(runId)
         subgraphs.keys.forEach { runs.remove(subgraphRunId(runId, it)) }
     }
 
@@ -229,13 +244,12 @@ public class EventLogCheckpointSaver<S : AgentState>(
      *
      * Do not claim a run that this instance is still executing.
      */
-    @Synchronized
-    @InternalDurableApi public fun claim(runId: String, epoch: Long, owner: String): ClaimedRun {
+    @InternalDurableApi public fun claim(runId: String, epoch: Long, owner: String): ClaimedRun = withRunLock(runId) {
         require('\n' !in owner) { "an owner must not contain newlines" }
         val folded = claimLog(runId, epoch, owner)
         subgraphs.keys.forEach { claimLog(subgraphRunId(runId, it), epoch, owner) }
         val latest = folded.current.firstOrNull()
-        return ClaimedRun(
+        ClaimedRun(
             latest = latest,
             finished = latest == null && folded.released.isNotEmpty(),
             wakeUpdate = latest?.let { folded.wakes[it.id()] }?.let { read(it.value) },
@@ -317,6 +331,16 @@ public class EventLogCheckpointSaver<S : AgentState>(
         load(runId).takeIf { it.current.isEmpty() }?.released?.lastOrNull()?.firstOrNull()?.state()
 
     /**
+     * The state a run was last saved with, whether it is still going or has finished, or null if
+     * it has never saved a checkpoint. Changes nothing, held runs included.
+     */
+    @InternalDurableApi public fun latestState(runId: String): Map<String, Any>? {
+        val folded = load(runId)
+        val checkpoint = folded.current.firstOrNull() ?: folded.released.lastOrNull()?.firstOrNull() ?: return null
+        return checkpoint.state()
+    }
+
+    /**
      * Records that a paused run may go on from its latest checkpoint, applying
      * [update] to its state. Appends at [expectedNextSeq], so that it fails if
      * anything was written after the caller looked. The last wake of a
@@ -388,20 +412,19 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * Answers the pause the held run is at with the first signal kept for it that was never
      * delivered, recording it as [recordSignal] does. False, writing nothing, if there is none.
      */
-    @Synchronized
-    @InternalDurableApi public fun deliverKeptSignal(runId: String): Boolean {
+    @InternalDurableApi public fun deliverKeptSignal(runId: String): Boolean = withRunLock(runId) {
         val latest = checkNotNull(held(runId).checkpoints.peek()) { "run $runId has no checkpoint" }
         val kept = store.read(keptSignals(runId)).filter { it.node == latest.nextNodeId() }
-        if (kept.isEmpty()) return false
+        if (kept.isEmpty()) return@withRunLock false
         val delivered = load(runId).signals.map { it.value }.toSet()
         for (signal in kept) {
             val (format, signalId, _, update) = signal.payload!!.split("\n", limit = 4)
             check(format == KEPT_FORMAT) { "run $runId: unknown kept signal format $format" }
             if (signalId in delivered) continue
             append(runId, NewEvent(Kind.SIGNAL, payload = "$SIGNAL_FORMAT\n$signalId"), wake(latest.id(), read(update)))
-            return true
+            return@withRunLock true
         }
-        return false
+        false
     }
 
     /** No node can be meant: LangGraph4j's own subgraph logs end in a node's name. */
@@ -409,10 +432,11 @@ public class EventLogCheckpointSaver<S : AgentState>(
 
     private fun read(data: String): Map<String, Any> = decode(data).data()
 
-    @Synchronized
-    private fun run(runId: String): Run = runs.getOrPut(runId) {
-        val folded = load(runId)
-        Run(folded.nextSeq, folded.current, folded.results, folded.failures, folded.effects, folded.depths)
+    private fun run(runId: String): Run = withRunLock(runId) {
+        runs.getOrPut(runId) {
+            val folded = load(runId)
+            Run(folded.nextSeq, folded.current, folded.results, folded.failures, folded.effects, folded.depths)
+        }
     }
 
     /*
@@ -428,27 +452,23 @@ public class EventLogCheckpointSaver<S : AgentState>(
         checkNotNull(held(runId).checkpoints.peek()) { "run $runId has no checkpoint" }.id()
 
     /** Records when the held run, paused at its latest checkpoint, is to go on. */
-    @Synchronized
-    @InternalDurableApi public fun recordTimer(runId: String, timer: Timer) {
+    @InternalDurableApi public fun recordTimer(runId: String, timer: Timer): Unit = withRunLock(runId) {
         val data = serializer.writeDataAsString(timer.update)
         val payload = "$TIMER_FORMAT\n${latestId(runId)}\n${timer.at}\n$data"
         append(runId, NewEvent(Kind.TIMER_SET, payload = payload))
     }
 
     /** Records that the held run's timer fired, which wakes it with the timer's update. */
-    @Synchronized
-    @InternalDurableApi public fun recordTimerFired(runId: String, timer: Timer) {
+    @InternalDurableApi public fun recordTimerFired(runId: String, timer: Timer): Unit = withRunLock(runId) {
         val payload = "$WAKE_FORMAT\n${latestId(runId)}\n${serializer.writeDataAsString(timer.update)}"
         append(runId, NewEvent(Kind.TIMER_FIRED, payload = payload))
     }
 
     /** Retries of the held run since it last got further, or null if this instance does not hold it. */
-    @Synchronized
-    @InternalDurableApi public fun failures(runId: String): Int? = runs[runId]?.failures
+    @InternalDurableApi public fun failures(runId: String): Int? = withRunLock(runId) { runs[runId]?.failures }
 
     /** Records a failure of the held run. [retrying] counts it; otherwise the count starts again. */
-    @Synchronized
-    @InternalDurableApi public fun recordFailure(runId: String, retrying: Boolean, error: String) {
+    @InternalDurableApi public fun recordFailure(runId: String, retrying: Boolean, error: String): Unit = withRunLock(runId) {
         val run = held(runId)
         val payload = "$FAILURE_FORMAT\n${if (retrying) RETRYING else GIVEN_UP}\n$error"
         append(runId, NewEvent(Kind.RUN_FAILED, payload = payload))
@@ -461,10 +481,9 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * [ConcurrencyException] if this instance no longer holds the run, so that
      * a replaced worker finds out before it calls anything.
      */
-    @Synchronized
-    @InternalDurableApi public fun effectState(runId: String, key: String): EffectState {
-        val entry = held(runId).effects[key] ?: return EffectState.NotStarted
-        return entry.update?.let { EffectState.Done(read(it.value)) } ?: EffectState.Unknown
+    @InternalDurableApi public fun effectState(runId: String, key: String): EffectState = withRunLock(runId) {
+        val entry = held(runId).effects[key] ?: return@withRunLock EffectState.NotStarted
+        entry.update?.let { EffectState.Done(read(it.value)) } ?: EffectState.Unknown
     }
 
     /**
@@ -472,16 +491,14 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * [node]. Call it before calling out: it is rejected if the run was taken
      * over, and then nothing may be called.
      */
-    @Synchronized
-    @InternalDurableApi public fun recordEffectStarted(runId: String, key: String, node: String) {
+    @InternalDurableApi public fun recordEffectStarted(runId: String, key: String, node: String): Unit = withRunLock(runId) {
         held(runId)
         append(runId, effectEvent(key, node, EFFECT_STARTED, ""))
         held(runId).effects[key] = EffectEntry(node, null)
     }
 
     /** Records that the work for [key] happened and the node returned [update], which must be serialisable. */
-    @Synchronized
-    @InternalDurableApi public fun recordEffectDone(runId: String, key: String, node: String, update: Map<String, Any>) {
+    @InternalDurableApi public fun recordEffectDone(runId: String, key: String, node: String, update: Map<String, Any>): Unit = withRunLock(runId) {
         held(runId)
         val data = serializer.writeDataAsString(update)
         append(runId, effectEvent(key, node, EFFECT_DONE, data))
@@ -489,8 +506,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
     }
 
     /** Records that the work for [key] is known not to have happened, so that it counts as never started. */
-    @Synchronized
-    @InternalDurableApi public fun recordEffectNotDone(runId: String, key: String, node: String) {
+    @InternalDurableApi public fun recordEffectNotDone(runId: String, key: String, node: String): Unit = withRunLock(runId) {
         held(runId)
         append(runId, effectEvent(key, node, EFFECT_NOT_DONE, ""))
         held(runId).effects.remove(key)
@@ -524,46 +540,85 @@ public class EventLogCheckpointSaver<S : AgentState>(
         return NewEvent(Kind.EFFECT, node = node, payload = "$EFFECT_FORMAT\n$key\n$status\n$data")
     }
 
-    @Synchronized
-    private fun append(runId: String, vararg events: NewEvent) {
+    private fun append(runId: String, vararg events: NewEvent) = withRunLock(runId) {
         val run = run(runId)
         run.nextSeq = store.append(runId, run.nextSeq, events.toList())
     }
 
-    /** A copy: the base class changes the list before we know the append succeeded. */
-    @Synchronized
-    override fun loadCheckpoints(config: RunnableConfig): LinkedList<Checkpoint> {
+    /** A copy so a failed append never leaves partial mutations in the cached list. */
+    private fun loadCheckpoints(config: RunnableConfig): LinkedList<Checkpoint> = withRunLock(threadId(config)) {
         val run = run(threadId(config))
         if (run.checkpoints.isEmpty()) startSubgraph(config)
-        return LinkedList(run.checkpoints)
+        LinkedList(run.checkpoints)
     }
 
-    override fun insertedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint): Unit =
-        save(config, checkpoints, checkpoint, replaces = null)
+    override fun list(config: RunnableConfig): Collection<Checkpoint> = loadCheckpoints(config)
 
-    /** `config.checkPointId` names the checkpoint being replaced; the new one may have another id. */
-    override fun updatedCheckpoint(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint): Unit =
-        save(config, checkpoints, checkpoint, replaces = config.checkPointId().get())
+    override fun get(config: RunnableConfig): Optional<Checkpoint> = withRunLock(threadId(config)) {
+        val checkpoints = loadCheckpoints(config)
+        val id = config.checkPointId().orElse(null)
+        if (id != null) {
+            Optional.ofNullable(checkpoints.firstOrNull { it.id() == id })
+        } else {
+            Optional.ofNullable(checkpoints.peek())
+        }
+    }
 
-    @Synchronized
+    override fun put(config: RunnableConfig, checkpoint: Checkpoint): RunnableConfig = withRunLock(threadId(config)) {
+        val checkpoints = loadCheckpoints(config)
+        val id = config.checkPointId().orElse(null)
+        if (id != null) {
+            val index = checkpoints.indexOfFirst { it.id() == id }
+            if (index < 0) throw NoSuchElementException("Checkpoint with id $id not found!")
+            checkpoints[index] = checkpoint
+            save(config, checkpoints, checkpoint, replaces = id)
+            config
+        } else {
+            checkpoints.push(checkpoint)
+            save(config, checkpoints, checkpoint, replaces = null)
+            RunnableConfig.builder(config).checkPointId(checkpoint.id()).build()
+        }
+    }
+
+    override fun putSubGraphSaver(
+        parentConfig: RunnableConfig,
+        subGraphConfig: RunnableConfig,
+        subGraphSaver: BaseCheckpointSaver,
+    ) {
+        val parentThreadId = threadId(parentConfig)
+        val subThreadId = threadId(subGraphConfig)
+        withRunLock(parentThreadId) {
+            subGraphSavers.computeIfAbsent(parentThreadId) { TreeMap() }[subThreadId] = subGraphSaver
+        }
+    }
+
+    override fun listSubGraphSaver(parentConfig: RunnableConfig): Collection<BaseCheckpointSaver.SubGraphSaver> {
+        val parentThreadId = threadId(parentConfig)
+        return withRunLock(parentThreadId) {
+            subGraphSavers[parentThreadId]?.entries?.map { BaseCheckpointSaver.SubGraphSaver(it.key, it.value) }.orEmpty()
+        }
+    }
+
     private fun save(config: RunnableConfig, checkpoints: LinkedList<Checkpoint>, checkpoint: Checkpoint, replaces: String?) {
-        val runId = threadId(config)
-        val stamped = checkpoint.withSavedAtIfUnset(Instant.now())
-        // Before the parent's checkpoint: if only this happens, the subgraph runs again.
-        releaseFinishedSubgraph(runId, stamped.nodeId())
-        val before = run(runId)
-        val base = before.checkpoints.firstOrNull()
-        val (payload, depth) = encode(stamped, replaces, base, base?.let { before.depths[it.id()] } ?: 0)
-        append(runId, NewEvent(Kind.CHECKPOINT_SAVED, node = stamped.nodeId(), payload = payload))
-        checkpoints[checkpoints.indexOf(checkpoint)] = stamped
-        run(runId).apply {
-            this.checkpoints.clear()
-            this.checkpoints.addAll(checkpoints)
-            depths[stamped.id()] = depth
-            depths.keys.retainAll(checkpoints.map { it.id() }.toSet())
-            results.clear()
-            effects.clear()
-            failures = 0
+        withRunLock(threadId(config)) {
+            val runId = threadId(config)
+            val stamped = checkpoint.withSavedAtIfUnset(Instant.now())
+            // Before the parent's checkpoint: if only this happens, the subgraph runs again.
+            releaseFinishedSubgraph(runId, stamped.nodeId())
+            val before = run(runId)
+            val base = before.checkpoints.firstOrNull()
+            val (payload, depth) = encode(stamped, replaces, base, base?.let { before.depths[it.id()] } ?: 0)
+            append(runId, NewEvent(Kind.CHECKPOINT_SAVED, node = stamped.nodeId(), payload = payload))
+            checkpoints[checkpoints.indexOf(checkpoint)] = stamped
+            run(runId).apply {
+                this.checkpoints.clear()
+                this.checkpoints.addAll(checkpoints)
+                depths[stamped.id()] = depth
+                depths.keys.retainAll(checkpoints.map { it.id() }.toSet())
+                results.clear()
+                effects.clear()
+                failures = 0
+            }
         }
     }
 
@@ -613,13 +668,33 @@ public class EventLogCheckpointSaver<S : AgentState>(
     private fun subgraphRunId(parentRunId: String, nodeId: String) =
         "${parentRunId}_${SubGraphNodeAction.subGraphId(nodeId)}"
 
-    @Synchronized
-    override fun releaseCheckpoints(
-        config: RunnableConfig,
-        checkpoints: LinkedList<Checkpoint>,
-        message: String?,
-    ): BaseCheckpointSaver.Tag {
+    override fun release(config: RunnableConfig): BaseCheckpointSaver.Tag = release(config, null)
+
+    override fun release(config: RunnableConfig, message: String?): BaseCheckpointSaver.Tag {
         val runId = threadId(config)
+        withRunLock(runId) {
+            subGraphSavers.remove(runId)?.forEach { (subThreadId, subSaver) ->
+                subSaver.release(RunnableConfig.builder(config).threadId(subThreadId).build())
+            }
+            releaseCheckpoints(runId, message)
+        }
+        val released = load(runId).released
+        return BaseCheckpointSaver.Tag(runId, released.size, released.lastOrNull().orEmpty())
+    }
+
+    override fun releaseOnError(config: RunnableConfig, exception: Throwable): BaseCheckpointSaver.Tag {
+        val runId = threadId(config)
+        withRunLock(runId) {
+            subGraphSavers.remove(runId)?.forEach { (subThreadId, subSaver) ->
+                subSaver.releaseOnError(RunnableConfig.builder(config).threadId(subThreadId).build(), exception)
+            }
+            releaseCheckpoints(runId, exception.message)
+        }
+        val released = load(runId).released
+        return BaseCheckpointSaver.Tag(runId, released.size, released.lastOrNull().orEmpty())
+    }
+
+    private fun releaseCheckpoints(runId: String, message: String?) {
         if (run(runId).checkpoints.isNotEmpty()) {
             append(runId, NewEvent(Kind.CHECKPOINTS_RELEASED, payload = message))
         }
@@ -635,20 +710,12 @@ public class EventLogCheckpointSaver<S : AgentState>(
             // The run is finished, so there is nothing left to own.
             forget(runId)
         }
-        val released = load(runId).released
-        return BaseCheckpointSaver.Tag(runId, released.size, released.lastOrNull().orEmpty())
     }
 
     private fun isSubgraphOfHeldRun(runId: String) = subgraphs.keys.any { nodeId ->
         val suffix = subgraphRunId("", nodeId)
-        runId.endsWith(suffix) && runId.removeSuffix(suffix) in runs
+        runId.endsWith(suffix) && runs.containsKey(runId.removeSuffix(suffix))
     }
-
-    override fun releaseCheckpointsOnError(
-        config: RunnableConfig,
-        checkpoints: LinkedList<Checkpoint>,
-        exception: Throwable,
-    ): BaseCheckpointSaver.Tag = releaseCheckpoints(config, checkpoints, exception.message)
 
     /** Released generations are numbered from 1; a null version means the latest. */
     override fun tag(config: RunnableConfig, version: Int?): Optional<BaseCheckpointSaver.Tag> {
@@ -684,7 +751,7 @@ public class EventLogCheckpointSaver<S : AgentState>(
             val runId = threadId(config)
             // LangGraph4j loads a run before it calls a node. If this one is not
             // loaded, it was given up before this parallel branch started.
-            val (held, found) = synchronized(this) { runs[runId].let { it to it?.results?.get(key) } }
+            val (held, found) = withRunLock(runId) { runs[runId].let { it to it?.results?.get(key) } }
             val recorded = found?.value
             if (recorded != null) {
                 CompletableFuture.completedFuture(read(recorded))
@@ -713,10 +780,9 @@ public class EventLogCheckpointSaver<S : AgentState>(
      * A parallel branch can finish after its run failed and was given up. Its
      * result is then dropped: writing it would disturb whoever has the run now.
      */
-    @Synchronized
-    private fun record(runId: String, held: Run, key: String, update: Map<String, Any>) {
+    private fun record(runId: String, held: Run, key: String, update: Map<String, Any>) = withRunLock(runId) {
         require('\n' !in key) { "idempotency keys must not contain newlines" }
-        if (runs[runId] !== held) return
+        if (runs[runId] !== held) return@withRunLock
         val data = serializer.writeDataAsString(update)
         append(runId, NewEvent(Kind.NODE_RESULT, payload = "$RESULT_FORMAT\n$key\n$data"))
         run(runId).results[key] = lazyOf(data)
@@ -974,37 +1040,60 @@ public class EventLogCheckpointSaver<S : AgentState>(
             throw IllegalStateException("run $runId #$seq: cannot read the saved state", e)
         }
     }
+}
 
-    private companion object {
-        const val CHECKPOINT_FORMAT = "cp1"
-        const val CHANGE_FORMAT = "cp2"
-        const val CHANGE_REPLACED = "replaced"
-        const val CHANGE_APPENDED = "appended"
-        const val CHANGE_REMOVED = "removed"
-        const val RESULT_FORMAT = "res1"
-        const val INPUT_FORMAT = "in1"
-        const val CLAIM_FORMAT = "claim1"
-        const val WAKE_FORMAT = "wake1"
-        const val CANCEL_FORMAT = "cancel1"
-        const val TIMER_FORMAT = "timer1"
-        const val FAILURE_FORMAT = "fail1"
-        const val SIGNAL_FORMAT = "sig1"
-        const val KEPT_FORMAT = "kept1"
-        const val EFFECT_FORMAT = "eff1"
-        const val EFFECT_STARTED = "started"
-        const val EFFECT_DONE = "done"
-        const val EFFECT_NOT_DONE = "notdone"
-        const val RETRYING = "retry"
-        const val GIVEN_UP = "final"
+/** One reentrant lock per run family, evicted as soon as nothing waits on it. */
+private class FamilyLocks {
+    private class Entry {
+        val lock = ReentrantLock()
+        var users = 0
+    }
 
-        const val CLAIM_ATTEMPTS = 20
-        const val KEEP_ATTEMPTS = 100
-        const val CANCEL_ATTEMPTS = 20
+    private val entries = HashMap<String, Entry>()
 
-        /** Enough for a checkpoint's header lines unless node names are very long. */
-        const val HEAD_LENGTH = 300
+    fun <T> withLock(family: String, body: () -> T): T {
+        val entry = synchronized(entries) {
+            entries.getOrPut(family) { Entry() }.also { it.users++ }
+        }
+        entry.lock.lock()
+        try {
+            return body()
+        } finally {
+            entry.lock.unlock()
+            synchronized(entries) {
+                if (--entry.users == 0) entries.remove(family)
+            }
+        }
     }
 }
+
+private const val CHECKPOINT_FORMAT = "cp1"
+private const val CHANGE_FORMAT = "cp2"
+private const val CHANGE_REPLACED = "replaced"
+private const val CHANGE_APPENDED = "appended"
+private const val CHANGE_REMOVED = "removed"
+private const val RESULT_FORMAT = "res1"
+private const val INPUT_FORMAT = "in1"
+private const val CLAIM_FORMAT = "claim1"
+private const val WAKE_FORMAT = "wake1"
+private const val CANCEL_FORMAT = "cancel1"
+private const val TIMER_FORMAT = "timer1"
+private const val FAILURE_FORMAT = "fail1"
+private const val SIGNAL_FORMAT = "sig1"
+private const val KEPT_FORMAT = "kept1"
+private const val EFFECT_FORMAT = "eff1"
+private const val EFFECT_STARTED = "started"
+private const val EFFECT_DONE = "done"
+private const val EFFECT_NOT_DONE = "notdone"
+private const val RETRYING = "retry"
+private const val GIVEN_UP = "final"
+
+private const val CLAIM_ATTEMPTS = 20
+private const val KEEP_ATTEMPTS = 100
+private const val CANCEL_ATTEMPTS = 20
+
+/** Enough for a checkpoint's header lines unless node names are very long. */
+private const val HEAD_LENGTH = 300
 
 /** What a state may hold without being listed: plain values, and this library's own types. */
 private val BUILT_IN_STATE_CLASSES = listOf(

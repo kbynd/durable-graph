@@ -1,8 +1,10 @@
 package durable.runner
 
+import durable.Backlog
 import durable.InMemoryHistoryStore
 import durable.InMemoryRunQueue
 import durable.Metric
+import durable.RunQueue
 import durable.RunStatus
 import durable.saver.EventLogCheckpointSaver
 import durable.testkit.RecordingTelemetry
@@ -115,5 +117,41 @@ class RunnerTelemetryTest {
         assertEquals(5000.0, age())
         backend.queue.claim("other", 60_000, 1)
         assertEquals(2.0, backlog())
+    }
+
+    @Test
+    fun `reading both backlog gauges together queries the queue once`() {
+        val reads = AtomicInteger()
+        val counted = object : RunQueue by backend.queue {
+            override fun backlog(): Backlog {
+                reads.incrementAndGet()
+                return backend.queue.backlog()
+            }
+        }
+        val w = worker(
+            backend.store, counted, clock = clock, telemetry = telemetry,
+            graph = { saver: EventLogCheckpointSaver<AgentState> -> chain(saver, {}) },
+        ).also { workers.add(it) }
+        w.runner.start()
+        w.runner.close(Duration.ofSeconds(5))
+
+        val backlog = telemetry.gauges.getValue(Metric.BACKLOG)
+        val age = telemetry.gauges.getValue(Metric.BACKLOG_AGE)
+        backend.queue.submit("a")
+        clock.advance(Duration.ofSeconds(4))
+
+        assertEquals(1.0, backlog())
+        assertEquals(4000.0, age())
+        assertEquals(1, reads.get(), "one query served the pair")
+
+        // The next pair reads fresh again, in either order.
+        backend.queue.submit("b")
+        assertEquals(4000.0, age())
+        assertEquals(2.0, backlog())
+        assertEquals(2, reads.get())
+
+        // Reading only one gauge twice reads fresh each time.
+        assertEquals(2.0, backlog())
+        assertEquals(3, reads.get())
     }
 }

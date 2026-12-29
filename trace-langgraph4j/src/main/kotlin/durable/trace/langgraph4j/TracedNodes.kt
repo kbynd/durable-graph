@@ -27,6 +27,7 @@ public const val TRACE_CAP: Int = 500
  * and leave capping to the outer graph. If it trims, LangGraph4j takes its list
  * as a replacement and steps from sibling branches can be lost.
  */
+@JvmOverloads
 public fun traceChannel(max: Int = TRACE_CAP): Channel<List<TraceStep>> = Channels.base(
     Reducer<List<TraceStep>> { old, new ->
         val held = old.mapTo(HashSet()) { it.id }
@@ -49,7 +50,7 @@ public fun AgentState.trace(): List<TraceStep> = value<List<TraceStep>>(TRACE_KE
  */
 public class TracedState(init: Map<String, Any>) : AgentState(init) {
     public companion object {
-        public val SCHEMA: Map<String, Channel<*>> = mapOf(TRACE_KEY to traceChannel())
+        @JvmField public val SCHEMA: Map<String, Channel<*>> = mapOf(TRACE_KEY to traceChannel())
     }
 }
 

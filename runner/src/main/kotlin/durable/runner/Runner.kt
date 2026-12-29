@@ -1,5 +1,6 @@
 package durable.runner
 
+import durable.Backlog
 import durable.ConcurrencyException
 import durable.ConversationRegistry
 import durable.HistoryStore
@@ -164,7 +165,7 @@ public enum class SignalResult {
  * when it resumes, so the runner checks for them itself and a crash cannot skip
  * one. It does not check the pauses of compiled subgraphs.
  */
-public class Runner<S : AgentState>(
+public class Runner<S : AgentState> @JvmOverloads constructor(
     private val graph: CompiledGraph<S>,
     private val saver: EventLogCheckpointSaver<S>,
     private val store: HistoryStore,
@@ -247,6 +248,7 @@ public class Runner<S : AgentState>(
      * Give the [subject] whose data the run holds, which needs a conversation
      * registry. It is recorded before anything is written.
      */
+    @JvmOverloads
     public fun submit(runId: String, input: Map<String, Any> = emptyMap(), subject: Subject? = null): Boolean {
         if (subject != null) {
             val registry = checkNotNull(conversations) { "recording a subject needs a conversation registry" }
@@ -271,6 +273,7 @@ public class Runner<S : AgentState>(
      * For something that may be delivered more than once, such as an approval or a
      * webhook, use [signal].
      */
+    @JvmOverloads
     public fun wake(runId: String, update: Map<String, Any> = emptyMap()): Boolean {
         // Read first: a claim made after the status is read moves the log on, and the append fails.
         val position = store.nextSeq(runId)
@@ -306,6 +309,7 @@ public class Runner<S : AgentState>(
      * Signals are not kept for later: one that arrives before the run has paused
      * is [SignalResult.NOT_WAITING], and its sender should try again, or use [signalOrKeep].
      */
+    @JvmOverloads
     public fun signal(
         runId: String,
         signalId: String,
@@ -354,6 +358,7 @@ public class Runner<S : AgentState>(
      * [SignalResult.NOT_WAITING] if the run was never submitted, is done or was cancelled. A run may
      * still end, or go another way, without taking a signal that was kept.
      */
+    @JvmOverloads
     public fun signalOrKeep(
         runId: String,
         signalId: String,
@@ -429,6 +434,7 @@ public class Runner<S : AgentState>(
      * Safe to call from any process, and again after it throws: the log is written first and the
      * queue second, and a call that finds only the first done does the second.
      */
+    @JvmOverloads
     public fun cancel(runId: String, reason: String? = null): Boolean {
         val note = reason?.let(::storable)
         val recorded = try {
@@ -444,6 +450,13 @@ public class Runner<S : AgentState>(
     }
 
     public fun status(runId: String): RunInfo? = queue.get(runId)
+
+    /**
+     * The state the run was last saved with, whether it is still going, paused, failed, cancelled
+     * or done, or null if no checkpoint has been saved for it (including an unknown or erased run).
+     * Reads from the log without disturbing any worker.
+     */
+    public fun state(runId: String): S? = saver.latestState(runId)?.let { graph.stateFactory().apply(it) }
 
     /**
      * Waits until the run is done, on whichever worker runs it, and returns its final state, as
@@ -488,9 +501,10 @@ public class Runner<S : AgentState>(
         if (started) return
         started = true
         tell { effectNodes(effects) }
+        val backlog = PairedBacklog(queue)
         report {
-            gauge(Metric.BACKLOG) { queue.backlog().due.toDouble() }
-            gauge(Metric.BACKLOG_AGE) { queue.backlog().oldestDueForMillis.toDouble() }
+            gauge(Metric.BACKLOG) { backlog.due().toDouble() }
+            gauge(Metric.BACKLOG_AGE) { backlog.oldestDueForMillis().toDouble() }
         }
         poller.scheduleWithFixedDelay(
             {
@@ -826,3 +840,46 @@ public class Runner<S : AgentState>(
 
 /** The text chosen for a failure, handed to a span without the message or stack of what was thrown. */
 private class FailureText(text: String) : RuntimeException(text, null, false, false)
+
+/**
+ * Serves the pair of backlog gauges ([Metric.BACKLOG] and [Metric.BACKLOG_AGE]) from one
+ * [RunQueue.backlog] query per collection cycle, while staying fresh if only one gauge is read.
+ */
+private class PairedBacklog(private val queue: RunQueue) {
+    private var snapshot: Backlog? = null
+    private var fetchedAtNanos: Long = 0
+    private var dueRead: Boolean = true
+    private var ageRead: Boolean = true
+
+    @Synchronized
+    fun due(): Int {
+        val b = current(forDue = true)
+        return b.due
+    }
+
+    @Synchronized
+    fun oldestDueForMillis(): Long {
+        val b = current(forDue = false)
+        return b.oldestDueForMillis
+    }
+
+    private fun current(forDue: Boolean): Backlog {
+        val now = System.nanoTime()
+        val cached = snapshot
+        val alreadyRead = if (forDue) dueRead else ageRead
+        if (cached != null && !alreadyRead && now - fetchedAtNanos < MAX_PAIR_GAP_NANOS) {
+            if (forDue) dueRead = true else ageRead = true
+            return cached
+        }
+        val fresh = queue.backlog()
+        snapshot = fresh
+        fetchedAtNanos = now
+        dueRead = forDue
+        ageRead = !forDue
+        return fresh
+    }
+
+    private companion object {
+        const val MAX_PAIR_GAP_NANOS = 500_000_000L
+    }
+}

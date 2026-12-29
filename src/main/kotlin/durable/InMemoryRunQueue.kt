@@ -1,7 +1,7 @@
 package durable
 
 /** For tests and single-process use. Same contract as any durable queue. */
-public class InMemoryRunQueue(private val clock: () -> Long = System::currentTimeMillis) : RunQueue {
+public class InMemoryRunQueue @JvmOverloads constructor(private val clock: () -> Long = System::currentTimeMillis) : RunQueue {
     private class Entry(var info: RunInfo, var dueAt: Long, var nudged: Boolean = false)
 
     private val runs = LinkedHashMap<String, Entry>()

@@ -26,7 +26,7 @@ public interface Telemetry {
     public fun startSpan(name: String, attributes: Map<String, String> = emptyMap()): Span = Span.NONE
 
     public companion object {
-        public val NONE: Telemetry = object : Telemetry {}
+        @JvmField public val NONE: Telemetry = object : Telemetry {}
     }
 }
 
@@ -40,7 +40,7 @@ public interface Span {
     public fun end() {}
 
     public companion object {
-        public val NONE: Span = object : Span {}
+        @JvmField public val NONE: Span = object : Span {}
     }
 }
 
@@ -110,7 +110,7 @@ public object Metric {
     public const val RUN_SPAN: String = "durable.run"
 
     /** The unit of each name that has one, for adapters. */
-    public val units: Map<String, String> = mapOf(
+    @JvmField public val units: Map<String, String> = mapOf(
         APPEND_TIME to "ms",
         CLAIM_DELAY to "ms",
         RESUME_TIME to "ms",

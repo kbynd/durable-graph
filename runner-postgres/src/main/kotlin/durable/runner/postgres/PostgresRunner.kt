@@ -7,6 +7,7 @@ import durable.runner.RunnerSettings
 import durable.saver.EventLogCheckpointSaver
 import durable.trace.langgraph4j.addTracing
 import org.bsc.langgraph4j.CompileConfig
+import org.bsc.langgraph4j.GraphStateException
 import org.bsc.langgraph4j.StateGraph
 import org.bsc.langgraph4j.serializer.StateSerializer
 import org.bsc.langgraph4j.state.AgentState
@@ -34,6 +35,12 @@ public class PostgresRunnerSettings<S : AgentState> : RunnerSettings<S>() {
     public var snapshotEvery: Int = 0
 }
 
+/** Builds an uncompiled [StateGraph] given its [EventLogCheckpointSaver]. */
+public fun interface GraphFactory<S : AgentState> {
+    @Throws(GraphStateException::class)
+    public fun build(saver: EventLogCheckpointSaver<S>): StateGraph<S>
+}
+
 /**
  * A [Runner] for a graph, with its log and queue in the Postgres database [db]. It creates the
  * tables, traces the graph and compiles it:
@@ -53,11 +60,13 @@ public class PostgresRunnerSettings<S : AgentState> : RunnerSettings<S>() {
  * anything else this has no setting for, make the saver and the [Runner] yourself; both work on
  * the same database.
  */
+@JvmOverloads
+@Throws(GraphStateException::class)
 public fun <S : AgentState> postgresRunner(
     db: DataSource,
     serializer: StateSerializer<S>,
     settings: PostgresRunnerSettings<S> = PostgresRunnerSettings(),
-    graph: (EventLogCheckpointSaver<S>) -> StateGraph<S>,
+    graph: GraphFactory<S>,
 ): Runner<S> {
     val store = PostgresHistoryStore(db, telemetry = settings.telemetry)
     val queue = settings.queue?.let { PostgresRunQueue(db, it) } ?: PostgresRunQueue(db)
@@ -67,7 +76,7 @@ public fun <S : AgentState> postgresRunner(
         snapshotEvery = settings.snapshotEvery,
         allowedStateClasses = settings.allowedStateClasses,
     )
-    val traced = graph(saver).withTraceChannel().apply { addTracing() }
+    val traced = graph.build(saver).withTraceChannel().apply { addTracing() }
     val compiled = traced.compile(
         CompileConfig.builder()
             .checkpointSaver(saver)

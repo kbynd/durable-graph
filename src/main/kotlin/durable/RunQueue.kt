@@ -52,7 +52,7 @@ public class RunInfo(
  * [dueForMillis] is how long the run was due before it was claimed, by the queue's clock: a delay
  * the run was held back for on purpose is not part of it.
  */
-public class Lease(public val runId: String, public val owner: String, public val epoch: Long, public val attempt: Int, public val dueForMillis: Long = 0) {
+public class Lease @JvmOverloads constructor(public val runId: String, public val owner: String, public val epoch: Long, public val attempt: Int, public val dueForMillis: Long = 0) {
     override fun equals(other: Any?): Boolean = other is Lease &&
         runId == other.runId &&
         owner == other.owner &&

@@ -3,10 +3,12 @@ package durable
 import java.util.concurrent.ConcurrentHashMap
 
 /** For tests and single-process use. Same contract as any durable store. */
-public class InMemoryHistoryStore(
+public class InMemoryHistoryStore @JvmOverloads constructor(
     private val clock: () -> Long = System::currentTimeMillis,
     private val telemetry: Telemetry = Telemetry.NONE,
 ) : ArchivableStore, RunCatalog, HeadReading {
+    /** For Java callers supplying [telemetry] with the system clock. */
+    public constructor(telemetry: Telemetry) : this(System::currentTimeMillis, telemetry)
     private val logs = ConcurrentHashMap<String, MutableList<WorkflowEvent>>()
     /** Marks of the logs erased for ever. Guarded, with each family's logs, by its [lock]. */
     private val erased = ConcurrentHashMap.newKeySet<String>()

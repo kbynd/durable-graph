@@ -27,6 +27,7 @@ internal const val TURN_KEY: String = "durable:turn"
  * agent. With several agents taking turns, the first final response would count
  * even if later agents had not run.
  */
+@JvmOverloads
 public fun Runner.runOnce(
     sessionService: BaseSessionService,
     userId: String,

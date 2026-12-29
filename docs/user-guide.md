@@ -46,7 +46,34 @@ dependencies {
 }
 ```
 
-Take only the modules you need. Each brings the library it extends. Use Kotlin 2.2 or newer.
+Take only the modules you need. Each brings the library it extends. Use Kotlin 2.2 or newer (or Java 17+; constructors, factories and runner methods carry `@JvmOverloads` / `@JvmStatic` / `@JvmField` for Java callers).
+
+### Using from Java
+
+The library can be used directly from Java 17+ without Kotlin:
+
+```java
+var state = new ObjectStreamStateSerializer<>(AgentState::new);
+var payment = new Effect(EffectRetry.NEVER, UnknownOutcome.RETRY_WITH_KEY);
+var settings = new PostgresRunnerSettings<AgentState>();
+settings.setInterruptBefore(Set.of("pay"));
+settings.setRetry(RetryPolicy.exponential(5, Duration.ofSeconds(10), e -> e instanceof IOException));
+settings.configureWith(builder -> builder.putMetadata("caller", "java"));
+
+try (var runner = PostgresRunnerKt.postgresRunner(dataSource, state, settings, saver ->
+        new StateGraph<>(state)
+                .addNode("assess", node_async((s, c) -> Map.of("risk", "high")))
+                .addNode("pay", EffectsKt.effect(saver, "pay", payment, node_async((s, c) ->
+                        Map.of("receipt", bank(AddTracingKt.idempotencyKey(c).orElseThrow())))))
+                .addEdge(START, "assess")
+                .addEdge("assess", "pay")
+                .addEdge("pay", END))) {
+    runner.start();
+    runner.submit("refund-1", Map.of("amount", 120));
+    runner.signalOrKeep("refund-1", "approval-1", "pay");
+    var done = runner.await("refund-1", Duration.ofMinutes(1));
+}
+```
 
 ## Quickstart
 
@@ -371,6 +398,7 @@ runner.status("order-42")?.status                    // RUNNABLE, RUNNING, WAITI
 - **One queue for each graph.** A runner claims any new run in its queue, so two graphs in one database need queues of different names. Run ids, conversations and erasure are shared: one `Cleanup` and one `Archiver`, with either queue, look after all of them. Before you use a second queue, upgrade every process: an older version claims from all of them.
 - **Submit through the runner.** It writes the input to the log, then queues the run. Submitting the same id again changes nothing, and completes a submission that was cut short.
 - **Wait for a run** with `await(runId, timeout)`, from any process. It returns the final state as saved. It throws `RunNotCompleted`, with the error text, if the run failed or was cancelled, and `TimeoutException` if it is not done in time. A paused run is waited for like any other, and the timeout's message says that it is paused.
+- **Inspect a run's state** at any point with `state(runId)`. It returns the last saved state whether the run is running, paused, failed, cancelled or done (or `null` if no checkpoint has been saved), reading from the log without disturbing any worker.
 - **A graph with a [destructive node](#destructive-nodes) that is not traced** is refused when the runner is made, not when a run reaches the node.
 - **Close it** when the process stops. `close()` claims nothing more and waits up to 30 seconds for the runs in progress.
 
@@ -445,7 +473,7 @@ val runner = Runner(app, saver, store, queue, settings)
 - Between tries the run is `RUNNABLE`, not yet due, with the last error in `status(runId)?.error`. No worker is held, and `wake` cannot hurry it.
 - Failures are counted **in the log**, so another runner or a restart continues the count. The count starts again when the run saves a checkpoint, and when it is given up.
 - For different rules per node, implement `RetryPolicy`: it is told the node the run was about to run. For a parallel group or a compiled subgraph that is the group or subgraph, which share one count.
-- There is no random jitter: runs that failed together are retried together.
+- By default there is no random jitter (`jitter = 0.0`), so runs that failed together are retried together. Pass `jitter` between `0.0` and `1.0` (for example `jitter = 0.25`) to reduce each delay by up to that fraction at random.
 - If a runner stops after recording a failure and before telling the queue, the run is retried when the lease expires instead, which can be sooner than the delay. The failure is still counted.
 - This differs from LangGraph4j's own retry policy, which retries at once in the same process and loses its place if the process stops. The two can be combined.
 - A retried node runs again with the same [idempotency key](#side-effects-the-idempotency-key).

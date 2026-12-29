@@ -9,7 +9,7 @@ import java.io.Serializable
  * distinct ids and parallel branches can be computed independently from the same
  * state snapshot without agreeing on a shared counter.
  */
-public data class TraceStep(
+public data class TraceStep @JvmOverloads constructor(
     val id: String,
     val stage: String,
     /** Ids of the steps that led to this one. */
@@ -34,6 +34,8 @@ public object TraceSteps {
      * route or loop. It relies on every node being traced: an untraced node
      * leaves the step before it looking unfollowed.
      */
+    @JvmStatic
+    @JvmOverloads
     public fun next(
         stage: String,
         preds: List<String>,
@@ -57,10 +59,12 @@ public object TraceSteps {
      *
      * Slashes in [stepId] are escaped, so the last slash always separates the two.
      */
+    @JvmStatic
     public fun idempotencyKey(runId: String, stepId: String): String =
         "$runId/${stepId.replace("%", "%25").replace("/", "%2F")}"
 
     /** [id] and everything that led to it, oldest first. Parents that were trimmed are skipped. */
+    @JvmStatic
     public fun ancestors(steps: List<TraceStep>, id: String): List<TraceStep> {
         val byId = steps.associateBy { it.id }
         val seen = linkedSetOf<String>()
@@ -74,6 +78,7 @@ public object TraceSteps {
         return seen.mapNotNull { byId[it] }.sortedBy { order.getValue(it.id) }
     }
 
+    @JvmStatic
     public fun render(steps: List<TraceStep>, id: String): String = ancestors(steps, id).joinToString("\n") { s ->
         val from = if (s.parents.isEmpty()) "" else "  <- " + s.parents.joinToString(", ")
         val status = if (s.ok) "" else "  FAILED${s.note?.let { ": $it" }.orEmpty()}"
@@ -88,6 +93,7 @@ public object TraceSteps {
      * newest other steps. When it trims, it first marks the steps that have been
      * [TraceStep.followed], so dropping their followers does not lose that fact.
      */
+    @JvmStatic
     public fun cap(steps: List<TraceStep>, max: Int): List<TraceStep> {
         if (steps.size <= max) return steps
         val latest = steps.indices.groupBy { steps[it].stage }.values.map { it.last() }.toSet()

@@ -13,6 +13,8 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import javax.sql.DataSource
 
+private const val HELD = "WHERE run_id = ? AND status = 'RUNNING' AND epoch = ? AND owner = ?"
+
 /**
  * Postgres-backed [RunQueue]. Workers claim with `SKIP LOCKED`, so they do not
  * wait for each other, and leases are timed by the database clock.
@@ -188,9 +190,5 @@ public class PostgresRunQueue(private val ds: DataSource, private val name: Stri
     /** Runs one statement in its own transaction; true if it changed a row. */
     private fun update(sql: String, bind: PreparedStatement.() -> Unit): Boolean = ds.connection.use { c ->
         c.transaction { c.prepareStatement(sql).use { it.bind(); it.executeUpdate() > 0 } }
-    }
-
-    private companion object {
-        const val HELD = "WHERE run_id = ? AND status = 'RUNNING' AND epoch = ? AND owner = ?"
     }
 }

@@ -1,5 +1,7 @@
 public final class durable/adk/LogSessionService : com/google/adk/sessions/BaseSessionService {
-	public static final field UPDATE_ATTEMPTS I
+	public fun <init> (Ldurable/HistoryStore;)V
+	public fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;)V
+	public fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;Ljava/time/Clock;)V
 	public fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;Ljava/time/Clock;Lkotlin/jvm/functions/Function2;)V
 	public synthetic fun <init> (Ldurable/HistoryStore;Ldurable/ConversationRegistry;Ljava/time/Clock;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun appendEvent (Lcom/google/adk/sessions/Session;Lcom/google/adk/events/Event;)Lio/reactivex/rxjava3/core/Single;
@@ -14,6 +16,7 @@ public final class durable/adk/LogSessionService : com/google/adk/sessions/BaseS
 }
 
 public final class durable/adk/RunOnceKt {
+	public static final fun runOnce (Lcom/google/adk/runner/Runner;Lcom/google/adk/sessions/BaseSessionService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/google/genai/types/Content;)Lio/reactivex/rxjava3/core/Single;
 	public static final fun runOnce (Lcom/google/adk/runner/Runner;Lcom/google/adk/sessions/BaseSessionService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/google/genai/types/Content;Lcom/google/adk/agents/RunConfig;)Lio/reactivex/rxjava3/core/Single;
 	public static synthetic fun runOnce$default (Lcom/google/adk/runner/Runner;Lcom/google/adk/sessions/BaseSessionService;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lcom/google/genai/types/Content;Lcom/google/adk/agents/RunConfig;ILjava/lang/Object;)Lio/reactivex/rxjava3/core/Single;
 }
