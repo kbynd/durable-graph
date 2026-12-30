@@ -105,6 +105,22 @@ public class InMemoryRunQueue @JvmOverloads constructor(private val clock: () ->
     }
 
     @Synchronized
+    override fun list(status: RunStatus, limit: Int, after: String?): List<RunInfo> {
+        require(limit > 0) { "limit must be positive" }
+        return runs.values
+            .asSequence()
+            .map { it.info }
+            .filter { it.status == status && (after == null || it.runId > after) }
+            .sortedBy { it.runId }
+            .take(limit)
+            .toList()
+    }
+
+    @Synchronized
+    override fun counts(): Map<RunStatus, Int> =
+        runs.values.groupingBy { it.info.status }.eachCount()
+
+    @Synchronized
     override fun remove(runId: String): Boolean = runs.remove(runId) != null
 
     private companion object {

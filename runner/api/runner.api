@@ -110,10 +110,16 @@ public final class durable/runner/Runner : java/lang/AutoCloseable {
 	public static synthetic fun cancel$default (Ldurable/runner/Runner;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Z
 	public fun close ()V
 	public final fun close (Ljava/time/Duration;)V
+	public final fun counts ()Ljava/util/Map;
 	public final fun getEffects ()Ljava/util/Map;
 	public final fun getOwner ()Ljava/lang/String;
+	public final fun nextNode (Ljava/lang/String;)Ljava/lang/String;
 	public final fun poll ()I
 	public final fun resolveEffect (Ljava/lang/String;Ljava/lang/String;Ldurable/runner/EffectResolution;)Z
+	public final fun runs (Ldurable/RunStatus;)Ljava/util/List;
+	public final fun runs (Ldurable/RunStatus;I)Ljava/util/List;
+	public final fun runs (Ldurable/RunStatus;ILjava/lang/String;)Ljava/util/List;
+	public static synthetic fun runs$default (Ldurable/runner/Runner;Ldurable/RunStatus;ILjava/lang/String;ILjava/lang/Object;)Ljava/util/List;
 	public final fun signal (Ljava/lang/String;Ljava/lang/String;)Ldurable/runner/SignalResult;
 	public final fun signal (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Ldurable/runner/SignalResult;
 	public final fun signal (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;)Ldurable/runner/SignalResult;

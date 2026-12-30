@@ -169,6 +169,39 @@ public class PostgresRunQueue(private val ds: DataSource, private val name: Stri
         }
     }
 
+    override fun list(status: RunStatus, limit: Int, after: String?): List<RunInfo> {
+        require(limit > 0) { "limit must be positive" }
+        return ds.connection.use { c ->
+            val sql = if (after == null) {
+                "SELECT * FROM durable_runs WHERE queue = ? AND status = ? ORDER BY run_id COLLATE \"C\" LIMIT ?"
+            } else {
+                "SELECT * FROM durable_runs WHERE queue = ? AND status = ? AND run_id COLLATE \"C\" > ? ORDER BY run_id COLLATE \"C\" LIMIT ?"
+            }
+            c.prepareStatement(sql).use { ps ->
+                ps.setString(1, name)
+                ps.setString(2, status.name)
+                if (after == null) {
+                    ps.setInt(3, limit)
+                } else {
+                    ps.setString(3, after)
+                    ps.setInt(4, limit)
+                }
+                ps.executeQuery().use { rs -> generateSequence { if (rs.next()) info(rs) else null }.toList() }
+            }
+        }
+    }
+
+    override fun counts(): Map<RunStatus, Int> = ds.connection.use { c ->
+        c.prepareStatement("SELECT status, count(*) FROM durable_runs WHERE queue = ? GROUP BY status").use { ps ->
+            ps.setString(1, name)
+            ps.executeQuery().use { rs ->
+                val result = LinkedHashMap<RunStatus, Int>()
+                while (rs.next()) result[RunStatus.valueOf(rs.getString(1))] = rs.getInt(2)
+                result
+            }
+        }
+    }
+
     override fun remove(runId: String): Boolean =
         update("DELETE FROM durable_runs WHERE run_id = ?") { setString(1, runId) }
 

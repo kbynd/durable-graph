@@ -84,6 +84,8 @@ internal object PostgresSchema {
         ),
         // 8: a run to look at again when its worker leaves it paused.
         listOf("ALTER TABLE durable_runs ADD COLUMN nudged BOOLEAN NOT NULL DEFAULT FALSE"),
+        // 9: listing and counting runs of a queue by status, ordered by run id.
+        listOf("CREATE INDEX durable_runs_queue_status ON durable_runs (queue, status, run_id COLLATE \"C\")"),
     )
 
     val version = migrations.size

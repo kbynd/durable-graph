@@ -37,10 +37,12 @@ public final class durable/postgres/PostgresRunQueue : durable/RunQueue {
 	public fun backlog ()Ldurable/Backlog;
 	public fun cancel (Ljava/lang/String;Ljava/lang/String;)Z
 	public fun claim (Ljava/lang/String;JILjava/util/Set;)Ljava/util/List;
+	public fun counts ()Ljava/util/Map;
 	public fun finish (Ldurable/Lease;Ldurable/RunStatus;Ljava/lang/String;J)Z
 	public fun get (Ljava/lang/String;)Ldurable/RunInfo;
 	public fun handBack (Ldurable/Lease;JLjava/lang/String;)Z
 	public fun heartbeat (Ldurable/Lease;J)Z
+	public fun list (Ldurable/RunStatus;ILjava/lang/String;)Ljava/util/List;
 	public final fun migrate ()V
 	public fun nudge (Ljava/lang/String;)Z
 	public fun remove (Ljava/lang/String;)Z

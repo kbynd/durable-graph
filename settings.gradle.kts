@@ -15,6 +15,8 @@ include("graph-context")
 include("managed-context")
 // Reports metrics and spans to OpenTelemetry.
 include("otel")
+// Keeps large payloads and archived logs in Amazon S3 (or S3-compatible object storage).
+include("blob-s3")
 // Opt-in tests against a real model: see model-tests/README.md.
 include("model-tests")
 

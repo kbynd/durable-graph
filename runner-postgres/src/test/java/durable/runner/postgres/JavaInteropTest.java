@@ -87,6 +87,9 @@ class JavaInteropTest {
             var latest = runner.state("java-refund-1");
             assertNotNull(latest);
             assertEquals("paid:java-refund-1/pay#0", latest.data().get("receipt"));
+            assertNull(runner.nextNode("java-refund-1"));
+            assertEquals(Map.of(RunStatus.DONE, 1), runner.counts());
+            assertEquals(1, runner.runs(RunStatus.DONE).size());
         }
     }
 

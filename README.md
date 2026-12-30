@@ -1,6 +1,8 @@
 # durable-graph
 
-Causal trace, durable event log and context layers for [LangGraph4j](https://github.com/langgraph4j/langgraph4j) graphs, in Kotlin. A prototype, not yet a library.
+Durable execution, crash recovery, human-in-the-loop pauses, safe side effects and causal tracing for [LangGraph4j](https://github.com/langgraph4j/langgraph4j) graphs on Postgres — for Java 17+ and Kotlin, without a separate workflow server.
+
+Keep your existing LangGraph4j graphs and nodes: `durable-graph` plugs in around them as a fenced append-only event log, checkpoint saver, multi-worker runner and optional context layer.
 
 ## Quickstart
 
@@ -76,33 +78,53 @@ paying, key refund-1/pay#0
 done: receipt for refund-1/pay#0
 ```
 
-`postgresRunner` creates the tables, traces the graph, compiles it and returns a `Runner`. Start the same program on more machines and they share the runs. The parts it puts together can also be [used one by one](docs/user-guide.md#running-with-several-workers).
+`postgresRunner` creates the tables, traces the graph, compiles it and returns a `Runner`. Start the same program on more machines and they share the runs. The parts it puts together can also be [used one by one](docs/user-guide.md#running-with-several-workers) or [called directly from Java](docs/user-guide.md#using-from-java).
+
+## Why not LangGraph4j's built-in PostgresSaver?
+
+LangGraph4j's own Postgres savers handle single-worker crash/resume, but they do not fence stale workers or distinguish a finished run whose release ack was lost from a never-started run. Under our chaos suite ([spikes/postgres-saver](spikes/postgres-saver/README.md), Postgres 17, 40 runs × 3 repeats):
+
+| Scenario | `PostgresSaver` | `PostgresSaverV2` | `durable-graph` |
+| --- | --- | --- | --- |
+| Stalled worker writes after another finished the run | **Runs B, C, D again** (second life) | **Runs B, C, D again** (second life) | Stale worker rejected (`ConcurrencyException`); log unchanged |
+| Injected write failures, overlapping workers | 3–12 runs begun again; 13–15 diverge | 5–8 runs begun again; 9–14 diverge | **0 begun again; 0 diverge** |
+
+On top of fencing, `durable-graph` adds distributed worker leases, durable timers, idempotent webhooks/signals, explicit destructive-effect journaling (`effect` / `effectTools`), delta checkpoints, S3/file blob offloading and archiving, OpenTelemetry metrics/spans, and GDPR erasure.
 
 ## What is in it
 
-LangGraph4j drives execution. This project plugs in around it:
+LangGraph4j drives execution. This library plugs in around it:
 
-- **Trace.** Each node run records a step with the ids of its parents, so a failure shows the path that led to it.
+- **Causal trace.** Each node run records a step with the ids of its parents, so a failure shows the path that led to it and supplies deterministic idempotency keys.
 - **Event log.** Append-only per run, with optimistic concurrency on `(run_id, seq)`. It is the source of truth.
-- **Durable resume.** A checkpoint saver rebuilds LangGraph4j checkpoints from the log, in memory or Postgres, and can skip finished parallel branches.
-- **Runner.** Workers lease runs from a queue, and a new owner writes a claim event so that the old one's writes are rejected. Failed nodes can be retried later, and pauses can end at a set time. Different versions of a graph can share the queue.
-- **Deleting data.** Record whose each conversation is, erase one person's, and clean up old ones on your own retention periods.
-- **Context.** An ADK session service over the same log, so ADK compaction works from it. What lasts between a user's conversations can be loaded into a graph.
+- **Durable resume.** A per-run-locked checkpoint saver rebuilds LangGraph4j checkpoints from the log (with JEP 290 deserialization allow-listing and optional delta checkpoints), in memory or Postgres, and can skip finished parallel branches.
+- **Multi-worker runner.** Workers lease runs from a Postgres queue, fence stale owners with a claim event, support retries with optional jitter, durable timers, idempotent signals (`signal` / `signalOrKeep`), destructive-effect protection, cancellation, rolling graph upgrades, and queue inspection (`counts`, `runs`, `nextNode`, `state`).
+- **Storage lifecycle & GDPR deletion.** Record whose each conversation is, offload large payloads or archive quiet runs to files or S3, erase one person's data on request, and clean up old runs by retention period.
+- **Optional ADK context layers.** A Postgres-backed Google ADK `BaseSessionService` over the same log (also usable standalone), long-term user context nodes, and managed context compaction for LangGraph4j's stock `AgentExecutor`.
+
+### Core durable execution modules
 
 | Module | What it is |
 | --- | --- |
-| core (root) | Event log interface, in-memory store, trace steps. No dependencies |
-| `trace-langgraph4j` | Tracing for existing graphs |
-| `store-postgres` | The event log in Postgres, with migrations |
-| `checkpoint-saver` | LangGraph4j checkpoint saver over the log |
-| `runner` | Shares runs between workers |
+| core (root) | Event log SPI, in-memory store/queue, trace steps, offloading, archiving, erasure. Zero third-party dependencies |
+| `trace-langgraph4j` | Causal tracing and idempotency keys for existing graphs |
+| `store-postgres` | Event log, run queue and conversation registry in Postgres, with migrations |
+| `checkpoint-saver` | Fenced LangGraph4j `BaseCheckpointSaver` over the log (lazy hydration, delta checkpoints, JEP 290 filter) |
+| `runner` | Multi-worker runner: leases, retries, timers, signals, destructive effects, cancellation, inspection |
 | `runner-postgres` | Sets up a runner on Postgres in one call |
-| `agent-tools` | Protects the dangerous tools of LangGraph4j's stock agent |
-| `adk-session` | ADK session service over the log |
-| `graph-context` | Long-term user context in graphs |
-| `managed-context` | Compact, exact context for LangGraph4j's stock agent, over an ADK session |
-| `testkit` | Contract tests for stores, queues and cleanup, and a throwaway Postgres |
-| `spikes/` | Experiments that informed the modules; not for use |
+| `agent-tools` | Protects the dangerous tools of LangGraph4j's stock `AgentExecutor` |
+| `blob-s3` | Amazon S3 (and S3-compatible) `BlobStore` for payload offloading and archiving |
+| `otel` | OpenTelemetry metrics and spans adapter |
+
+### Optional Google ADK context & memory modules
+
+| Module | What it is |
+| --- | --- |
+| `adk-session` | Google ADK `BaseSessionService` over the event log (works with LangGraph4j or standalone with ADK) |
+| `graph-context` | Long-term user context load/save nodes over `LogSessionService` |
+| `managed-context` | Compact, fact-accurate context for LangGraph4j's stock agent, backed by ADK compaction |
+
+Other modules (not published): `testkit` (store/queue/blob/cleanup contract suites and embedded Postgres helper), `model-tests` (opt-in real-LLM tests), `examples/` and `spikes/`.
 
 ## Tracing a graph
 
@@ -129,13 +151,12 @@ Requires JDK 17. Tests download Postgres binaries and run their own server; no D
 
 ## Status
 
-- Licensed under [Apache-2.0](LICENSE). Nothing is published yet: the build produces signed-ready artifacts (`io.github.kbynd:durable-graph*`, `./gradlew publishAllPublicationsToLocalRepository` to inspect them) and tagging `vX.Y.Z` publishes to GitHub Packages. Maven Central needs a verified namespace first.
-- Tested with LangGraph4j 1.9.10, ADK 1.15.0 and Postgres 17. The ADK tests use a scripted model; [opt-in tests](model-tests/README.md) have run against OpenAI and a local model.
-- The runner has been tested on one machine, with no load target.
-- Every node must be traced for parents to be right.
+- Licensed under [Apache-2.0](LICENSE). Pre-`0.1.0` (`0.1.0-SNAPSHOT`): the build produces signed-ready artifacts (`io.github.kbynd:durable-graph*`, `./gradlew publishAllPublicationsToLocalRepository` to inspect them) with checked public API baselines (`api/*.api`). Tagging `vX.Y.Z` publishes to GitHub Packages; Maven Central publishing is planned next.
+- Built for **Java 17+** and **Kotlin 2.2+**, tested on JDK 17 and JDK 21 against LangGraph4j 1.9.10, Google ADK 1.15.0 and Postgres 17 (plus a weekly upstream canary CI job). The ADK tests use a scripted model; [opt-in tests](model-tests/README.md) run against OpenAI and Ollama.
+- Every node must be traced for causal parents to be right.
 
 ## Examples
 
-[The quickstart](examples/quickstart/src/main/kotlin/Quickstart.kt), above.
-
-[A refund desk](examples/refund-desk/README.md): a worked example with parallel checks, approvals, timers, a protected payment, workers you can kill, large receipts, an ADK agent, archiving, erasure and metrics.
+- [Quickstart](examples/quickstart/src/main/kotlin/Quickstart.kt) — the crash-and-resume refund flow shown above.
+- [Refund desk](examples/refund-desk/README.md) — a worked example with parallel checks, approvals, timers, protected payments, killable workers, large receipts, an ADK agent, managed chat, archiving, erasure and OpenTelemetry metrics.
+- [Trip planner](examples/trip-planner/README.md) — a multi-turn customer conversation where each turn is a durable pause answered by a signal, with parallel searches, expiring quotes, multi-item booking loops and human resolution of ambiguous payments.

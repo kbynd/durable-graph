@@ -111,12 +111,17 @@ class AwaitTest {
 
         r.start()
         await("the pause") { r.status("r")?.status == RunStatus.WAITING }
+        assertEquals("b", r.nextNode("r"))
+        assertEquals(mapOf(RunStatus.WAITING to 1), r.counts())
+        assertEquals(listOf("r"), r.runs(RunStatus.WAITING).map { it.runId })
         val paused = r.state("r")!!
         assertEquals(1, paused.data()["a"])
         assertNull(paused.data()["b"])
 
         r.wake("r")
         assertEquals(2, r.await("r", LONG).data()["b"])
+        assertNull(r.nextNode("r"))
+        assertEquals(mapOf(RunStatus.DONE to 1), r.counts())
         // Calling state() while paused did not freeze a stale snapshot in the saver.
         val done = r.state("r")!!
         assertEquals(1, done.data()["a"])

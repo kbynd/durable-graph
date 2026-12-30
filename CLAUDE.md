@@ -2,12 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Kotlin library that adds a causal trace, a durable event log and ADK context to **LangGraph4j** graphs.
+Kotlin library (with Java 17+ interop) that adds durable execution, causal tracing, a Postgres event log and optional Google ADK context layers to **LangGraph4j** graphs.
 
-Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `runner-postgres`, `agent-tools`, `adk-session`, `graph-context`, `managed-context`, `testkit`, and `spikes/`.
-
-- Design note: https://claude.ai/artifact/BJWZ5nY8QZBQc2otK5Vkz5
-- Feature list and implementation plan (step numbers below refer to it): https://claude.ai/artifact/CWFX8ivfa3L6RSXAzuSsgG
+Modules: core (root), `trace-langgraph4j`, `store-postgres`, `checkpoint-saver`, `runner`, `runner-postgres`, `agent-tools`, `blob-s3`, `otel`, `adk-session`, `graph-context`, `managed-context`, `testkit`, `examples/`, and `spikes/`.
 
 ## Commands
 
@@ -36,7 +33,8 @@ No linter is configured.
 
 ### Checkpoint saver and sessions
 
-- `checkpoint-saver`: `EventLogCheckpointSaver` appends each checkpoint whole and a fold rebuilds them. It also stores `NODE_RESULT` events for `reusing()`, and starts or releases compiled subgraphs.
+- `checkpoint-saver`: `EventLogCheckpointSaver` implements `BaseCheckpointSaver` directly (not `AbstractCheckpointSaver`, which holds a global lock across all runs) with per-run-family reentrant locks. It appends each checkpoint whole (or as `cp2` deltas with `snapshotEvery`) and folds to rebuild them, stores `NODE_RESULT` and `EFFECT` events, exposes read-only `latestState`/`nextNode`, and starts or releases compiled subgraphs.
+- `blob-s3`: `S3BlobStore` implements `BlobStore` over AWS SDK v2 `S3Client` (with optional key prefix and paginated listing).
 - `graph-context`: `loadUserContext` and `saveUserContext` nodes over `LogSessionService.userState`, which is ADK's `user:` state. Searchable memory is not built.
 - Deletion (core): `ConversationRegistry` says whose each log is (`PostgresConversationRegistry`), `ErasableStore` erases, `Cleanup` applies `Retention`.
 - `adk-session`: `LogSessionService`, one log per session plus `adk/app/...` and `adk/user/...` logs for shared state; `runOnce` for graph nodes.
@@ -66,7 +64,9 @@ No linter is configured.
 - `nodeRetry` replaces `retry` for the nodes it names, and its keys are checked against the graph at construction: never fall back silently for a node someone meant to protect.
 - Cancelling (`Runner.cancel`) writes `RUN_CANCELLED` to the log first (`saver.recordCancel`, from outside, so a worker still going is rejected like a replaced one), then `queue.cancel`; a call that finds only the first done does the second, and a claim that finds the log cancelled ends the run as `CANCELLED`. `CANCELLED` is final: nothing wakes it. A running node cannot be interrupted, so its side effects still happen; `abandon` stays quiet for a run cancelled meanwhile. A new `RunStatus` must be added to the `isPending` of `Cleanup` and `Archiver`.
 - What leaves the process or outlives an erasure is the deployment's choice: the span's `run.id` goes through `spanRunId`, and the text stored for a failure (queue `error`, `RUN_FAILED`, span) through `failureText`; both default to the full value. A new attribute or stored text built from run ids, messages or user input needs the same hook. Erasure marks stay an unsalted SHA-256 on purpose: a secret in them would reopen every erased id if lost, so the guide says to use opaque ids.
-- Metrics and spans go through `Telemetry` (default does nothing); names and units are in `Metric`. Claim delay is measured from a run's due time, so deliberate delays are not in it (`Lease.dueForMillis`, set by the queue). Reporting must never throw into the library: stores use `metered(...)`, the runner `report { }`. `otel` adapts it to OpenTelemetry. `RunQueue.backlog()` is a required method.
+- Metrics and spans go through `Telemetry` (default does nothing); names and units are in `Metric`. Claim delay is measured from a run's due time, so deliberate delays are not in it (`Lease.dueForMillis`, set by the queue). Reporting must never throw into the library: stores use `metered(...)`, the runner `report { }`. `otel` adapts it to OpenTelemetry.
+- `RunQueue.backlog()`, `list(status, limit, after)` and `counts()` are required methods (contract in `testkit`); `Runner` exposes `counts()`, `runs(...)`, `nextNode(...)` and `state(...)` for read-only inspection without touching the saver's ownership cache.
+- Public constructors, companion factories and runner methods carry `@JvmOverloads` / `@JvmStatic` / `@JvmField` for Java 17+ callers (`JavaInteropTest.java` in `runner-postgres`). Keep `PostgresHistoryStore`'s `lock(...)` and `writablePosition(...)` as separate SQL statements so `READ COMMITTED` takes its MVCC snapshot after the advisory lock is acquired.
 - Large payloads: `BlobOffloadingStore` wraps an `ErasableStore` that is also a `RunCatalog`. It uploads before it appends, so a crash leaves an orphan blob, never a dangling reference; it removes blobs only after a `ConcurrencyException` (any other failure may have committed). A payload that starts with the reference marker is offloaded too, so none is mistaken for a reference. Blob keys are hashes of the run family and the log, and `erase` must delete them (it lists them before erasing the log, and finishes if called again). Every reader of the log must go through the wrapper.
 - Archiving: `ArchivingStore` (over an `ArchivableStore`, whose `collapse` swaps a log for one `ARCHIVED` marker in one transaction, exclusive of appends) moves quiet finished logs to a `BlobStore`; `Archiver` chooses them via `ConversationRegistry.claimToArchive` (own hold column, so it does not interfere with `Cleanup`'s `claimQuiet`). Archived logs read as before (`nextSeq` is the original length; only a log of one event is checked for a marker, so the hot path pays nothing), are read-only for ever (`LogArchivedException`, treated like `LogErasedException` where it must not be retried), and `erase` deletes the archive blob. The archive key is deterministic per log so a retried archive replaces its upload. `ArchivingStore` goes under `BlobOffloadingStore`.
 - A destructive node (`saver.effect`, `Effect`) writes `EFFECT` events through the held run: `started` before the call, `done` with the update after. A replaced worker fails the first append, so it never calls. A rerun finds done, nothing, or started-only (unknown outcome, decided by `UnknownOutcome`). `Effect` has no defaults, and its retry choice travels with the failure (`EffectFailure`), so a parallel group or subgraph cannot hand it the global policy. Do not give the saver a way to call an effect node without recording.

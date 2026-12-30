@@ -4,7 +4,7 @@ durable-graph adds four things to LangGraph4j graphs: a [trace](#quickstart), [d
 
 The tracer records, for every node that runs, which earlier steps led to it. When a run fails, you can see the path to the failure. It works with graphs you already have, without changing their nodes or edges.
 
-**Status:** a prototype. Nothing is published, and APIs may change. Tested with LangGraph4j 1.9.10 on JDK 17.
+**Status:** pre-`0.1.0` (`0.1.0-SNAPSHOT`), public APIs checked against `api/*.api` baselines. Tested on JDK 17 and JDK 21 with LangGraph4j 1.9.10, Google ADK 1.15.0 and Postgres 17.
 
 This project does not execute your graph: LangGraph4j does. The runner only decides which worker resumes which run.
 
@@ -22,6 +22,7 @@ includeBuild("../durable-graph") {
         substitute(module("durable:runner-postgres")).using(project(":runner-postgres"))
         substitute(module("durable:adk-session")).using(project(":adk-session"))
         substitute(module("durable:otel")).using(project(":otel"))
+        substitute(module("durable:blob-s3")).using(project(":blob-s3"))
     }
 }
 ```
@@ -43,6 +44,8 @@ dependencies {
     implementation("durable:adk-session")
     // Metrics and spans to OpenTelemetry.
     implementation("durable:otel")
+    // Amazon S3 (or S3-compatible) blob store for offloading and archiving.
+    implementation("durable:blob-s3")
 }
 ```
 
@@ -613,7 +616,7 @@ A runner that cannot go on **hands the run back**: it stays `RUNNABLE`, `status(
 
 To keep changes compatible both ways:
 
-- **Remove or rename in two steps.** First deploy the new node alongside the old one and route new work to it. Remove the old node once no run is heading there. The queue has no query for that yet.
+- **Remove or rename in two steps.** First deploy the new node alongside the old one and route new work to it. Remove the old node once no active run is heading there: check with `runner.runs(status)` and `runner.nextNode(runId)`.
 - **Keep node names stable.** Idempotency keys are made from them.
 - **Change state by adding.** Read a new key with a default, since older runs lack it. Do not remove or retype a key that a deployed version reads, and keep your classes in state serialisation compatible. The runner does not check state: a state it cannot read fails the run.
 - **Interrupts follow the graph that runs the node.** While versions differ, a pause added in one does not apply in the other.
@@ -703,6 +706,21 @@ A cancelled run is `CANCELLED`: it is never claimed, woken or signalled again, a
 - The listener's `finished` is told `CANCELLED`, and `durable.runs.finished` counts it with `status=cancelled`, from the process that cancelled.
 - A custom `RunQueue` needs `cancel`. The queue contract in `testkit` checks it.
 
+### Inspecting runs
+
+For dashboards, alerts, manual triage and rolling upgrades, a `Runner` (and the underlying `RunQueue`) exposes read-only inspection queries scoped to its queue:
+
+```kotlin
+val counts = runner.counts()                            // e.g. {WAITING=12, FAILED=2, DONE=410}
+val failed = runner.runs(RunStatus.FAILED, limit = 50)  // ordered by run id; pass after = failed.last().runId for the next page
+val next = runner.nextNode("order-42")                  // next node in the active checkpoint (heads only, no state decode)
+val state = runner.state("order-42")                    // latest saved state, running or finished
+```
+
+- `runs` and `counts` use a single indexed query on `(queue, status, run_id)` and do not load event logs.
+- `nextNode` reads event heads only and never decodes saved state or touches the saver's ownership cache.
+- Combine `runs(RunStatus.WAITING)` with `runner.unresolvedEffects(run.runId)` to find runs waiting on an ambiguous destructive effect, or with `runner.nextNode(run.runId)` to check whether any run still targets a node you plan to remove.
+
 Finished runs stay in the queue until [erased](#deleting-user-data).
 
 ### Not built yet
@@ -755,7 +773,11 @@ val store = BlobOffloadingStore(log, FileBlobStore(Path.of("/mnt/shared/blobs"))
 
 `threshold` is in characters and has no default: pick it from the sizes of your states and the cost of a blob read. It cannot be below 1,000.
 
-- **Blob stores**: `FileBlobStore` (a directory every process can see, such as a network disk), `InMemoryBlobStore` (tests), or your own: `BlobStore` has four methods, `put`, `get`, `delete` and `list`. An S3 store is not built yet.
+- **Blob stores**: `S3BlobStore` (from `blob-s3`, for Amazon S3, MinIO, Cloudflare R2 or GCS S3-interop), `FileBlobStore` (a shared POSIX disk), `InMemoryBlobStore` (tests), or your own: `BlobStore` has four methods, `put`, `get`, `delete` and `list`.
+
+```kotlin
+val store = BlobOffloadingStore(log, S3BlobStore(s3Client, bucket = "my-durable-bucket", prefix = "payloads"), threshold = 64_000)
+```
 - **A crash between the upload and the append** leaves a blob that nothing refers to, never a reference to nothing. Such blobs cost space only. `store.removeOrphans(runId, olderThan)` removes a run's, and must be given a period longer than any append takes. An append that loses to another writer removes its own blobs.
 - **A read** gives the whole payload back, and checks it against the length and hash written with it. A blob that is gone or changed throws `BlobMissingException` or `BlobCorruptException`.
 - **Resuming** reads the references, and fetches the blobs of only the events it needs. The checkpoint saver's lazy reading still works: a reference holds the first 300 characters of its payload.

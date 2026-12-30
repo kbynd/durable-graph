@@ -357,6 +357,43 @@ abstract class RunQueueContract {
         assertFailsWith<IllegalArgumentException> { q.finish(lease, RunStatus.RUNNING) }
         assertFailsWith<IllegalArgumentException> { q.finish(lease, RunStatus.FAILED, "a\u0000b") }
         assertEquals(RunStatus.RUNNING, q.get("r")!!.status)
+        assertFailsWith<IllegalArgumentException> { q.list(RunStatus.RUNNABLE, limit = 0) }
+        assertFailsWith<IllegalArgumentException> { q.list(RunStatus.RUNNABLE, limit = -1) }
+    }
+
+    @Test
+    fun `runs can be listed by status in pages and counted`() {
+        val q = newQueue()
+        assertEquals(emptyMap(), q.counts())
+        assertEquals(emptyList(), q.list(RunStatus.FAILED))
+
+        listOf("f3", "f1", "f2", "f4").forEach {
+            q.submit(it)
+            q.finish(q.claimOne(), RunStatus.FAILED, "err-$it")
+        }
+        q.submit("w1")
+        q.finish(q.claimOne(), RunStatus.WAITING)
+        q.submit("d1")
+        q.finish(q.claimOne(), RunStatus.DONE)
+        q.submit("r1")
+
+        assertEquals(
+            mapOf(RunStatus.FAILED to 4, RunStatus.WAITING to 1, RunStatus.DONE to 1, RunStatus.RUNNABLE to 1),
+            q.counts(),
+        )
+
+        val page1 = q.list(RunStatus.FAILED, limit = 2)
+        assertEquals(listOf("f1", "f2"), page1.map { it.runId })
+        assertEquals(listOf("err-f1", "err-f2"), page1.map { it.error })
+
+        val page2 = q.list(RunStatus.FAILED, limit = 2, after = page1.last().runId)
+        assertEquals(listOf("f3", "f4"), page2.map { it.runId })
+
+        val page3 = q.list(RunStatus.FAILED, limit = 2, after = page2.last().runId)
+        assertEquals(emptyList(), page3)
+
+        assertEquals(listOf("w1"), q.list(RunStatus.WAITING).map { it.runId })
+        assertEquals(emptyList(), q.list(RunStatus.SLEEPING))
     }
 
     @Test

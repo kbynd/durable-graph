@@ -452,6 +452,24 @@ public class Runner<S : AgentState> @JvmOverloads constructor(
     public fun status(runId: String): RunInfo? = queue.get(runId)
 
     /**
+     * Up to [limit] runs of this runner's queue in [status], ordered by run id, starting strictly
+     * after [after] when given. For inspecting failed, waiting, or active runs.
+     */
+    @JvmOverloads
+    public fun runs(status: RunStatus, limit: Int = 100, after: String? = null): List<RunInfo> =
+        queue.list(status, limit, after)
+
+    /** How many runs of this runner's queue are in each status. */
+    public fun counts(): Map<RunStatus, Int> = queue.counts()
+
+    /**
+     * The next node saved in the run's latest active checkpoint, or null if the run is done, has
+     * not saved a checkpoint yet, or was erased. Reads event heads only, without decoding state
+     * or disturbing any worker.
+     */
+    public fun nextNode(runId: String): String? = saver.nextNode(runId)
+
+    /**
      * The state the run was last saved with, whether it is still going, paused, failed, cancelled
      * or done, or null if no checkpoint has been saved for it (including an unknown or erased run).
      * Reads from the log without disturbing any worker.

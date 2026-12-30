@@ -151,6 +151,15 @@ public interface RunQueue {
     public fun statuses(runIds: Collection<String>): Map<String, RunStatus> =
         runIds.mapNotNull { id -> get(id)?.let { id to it.status } }.toMap()
 
+    /**
+     * Up to [limit] runs of this queue in [status], ordered by run id (code point),
+     * starting strictly after [after] when given. [limit] must be positive.
+     */
+    public fun list(status: RunStatus, limit: Int = 100, after: String? = null): List<RunInfo>
+
+    /** How many runs of this queue are in each status. Statuses with none may be left out. */
+    public fun counts(): Map<RunStatus, Int>
+
     /** Forgets a run, whatever its status: a worker that has it can no longer finish it. False if unknown. */
     public fun remove(runId: String): Boolean
 }

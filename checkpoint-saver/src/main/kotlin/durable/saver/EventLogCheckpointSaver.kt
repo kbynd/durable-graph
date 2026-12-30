@@ -341,6 +341,14 @@ public class EventLogCheckpointSaver<S : AgentState> @JvmOverloads constructor(
     }
 
     /**
+     * The next node saved in the run's latest active checkpoint, or null if the run has finished,
+     * has never saved a checkpoint, or was erased. Reads event heads only, without decoding state
+     * or changing held runs.
+     */
+    @InternalDurableApi public fun nextNode(runId: String): String? =
+        load(runId).current.firstOrNull()?.nextNodeId()
+
+    /**
      * Records that a paused run may go on from its latest checkpoint, applying
      * [update] to its state. Appends at [expectedNextSeq], so that it fails if
      * anything was written after the caller looked. The last wake of a

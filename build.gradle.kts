@@ -66,7 +66,7 @@ apiValidation {
 // (it bundles a Postgres binary for one platform), model-tests, spikes, examples.
 val published = setOf(
     "trace-langgraph4j", "store-postgres", "checkpoint-saver", "runner", "runner-postgres",
-    "adk-session", "graph-context", "otel", "agent-tools", "managed-context",
+    "adk-session", "graph-context", "otel", "blob-s3", "agent-tools", "managed-context",
 )
 
 fun Project.configurePublishing() {

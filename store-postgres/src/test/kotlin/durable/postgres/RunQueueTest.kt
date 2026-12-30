@@ -41,6 +41,10 @@ class PostgresRunQueueTest : RunQueueContract() {
 
         assertEquals(1, cases.backlog().due)
         assertEquals(2, chats.backlog().due)
+        assertEquals(mapOf(RunStatus.RUNNABLE to 1), cases.counts())
+        assertEquals(mapOf(RunStatus.RUNNABLE to 2), chats.counts())
+        assertEquals(listOf("case"), cases.list(RunStatus.RUNNABLE).map { it.runId })
+        assertEquals(listOf("chat-1", "chat-2"), chats.list(RunStatus.RUNNABLE).map { it.runId })
         assertEquals(listOf("case"), cases.claim("a", 60_000, 10).map { it.runId })
         assertEquals(setOf("chat-1", "chat-2"), chats.claim("b", 60_000, 10).map { it.runId }.toSet())
         assertEquals(RunStatus.RUNNING, cases.get("chat-1")?.status, "so that one cleanup can look after both")
